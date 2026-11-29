@@ -25,6 +25,17 @@ final class ApplicationLifecycleTests: XCTestCase {
         let toggle = try XCTUnwrap(menu.item(withTitle: "网络状况")?.view)
         XCTAssertTrue(toggle.accessibilityPerformPress())
         XCTAssertEqual(entry.enabledModules, [.network])
+        let screen = try XCTUnwrap(NSScreen.main)
+        let anchor = NSRect(x: screen.visibleFrame.midX, y: screen.visibleFrame.maxY, width: 44, height: 22)
+        entry.onTogglePanel?(.network, anchor, screen)
+        let panel = try XCTUnwrap(NSApp.windows.first { $0.title == "网络状况" && $0.isVisible })
+        // AppKit can prepare the main menu while a different menu is tracking.
+        menu.delegate?.menuWillOpen?(menu)
+        XCTAssertTrue(panel.isVisible)
+        let trackingChanged = try XCTUnwrap(entry.onMainMenuTrackingChanged)
+        trackingChanged(true)
+        XCTAssertFalse(panel.isVisible)
+        trackingChanged(false)
         XCTAssertTrue(toggle.accessibilityPerformPress())
         XCTAssertEqual(entry.enabledModules, [])
         let watch = coordinator.stopwatch

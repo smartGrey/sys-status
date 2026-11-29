@@ -4,6 +4,8 @@ import Carbon
 /// Runs a menu command from an embedded control, which leaves native menu tracking active.
 @MainActor
 final class StatusMenuToggleItem: NSMenuItem {
+    private(set) var menuHighlighted = false
+
     static func make(title: String, action: Selector?) -> StatusMenuToggleItem {
         let item = StatusMenuToggleItem(title: title, action: action, keyEquivalent: "")
         item.view = StatusMenuToggleRow(item: item)
@@ -12,6 +14,16 @@ final class StatusMenuToggleItem: NSMenuItem {
     }
 
     func refreshRow() { (view as? StatusMenuToggleRow)?.refresh() }
+
+    static func setHighlight(in menu: NSMenu, to highlighted: NSMenuItem?) {
+        // Mirror the delegate's upcoming selection, since highlightedItem may still be the previous row.
+        for case let item as StatusMenuToggleItem in menu.items {
+            let next = item === highlighted
+            guard item.menuHighlighted != next else { continue }
+            item.menuHighlighted = next
+            item.view?.needsDisplay = true
+        }
+    }
 
     @discardableResult
     fileprivate func activate() -> Bool {
@@ -36,8 +48,6 @@ final class StatusMenuToggleItem: NSMenuItem {
 private final class StatusMenuToggleRow: NSView {
     private weak var item: StatusMenuToggleItem?
     private let font = NSFont.menuFont(ofSize: 0)
-    private var tracking: NSTrackingArea?
-    private var pointerInside = false
     private var pressed = false
 
     init(item: StatusMenuToggleItem) {
@@ -72,7 +82,7 @@ private final class StatusMenuToggleRow: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let item else { return }
-        let highlighted = item.isEnabled && (pointerInside || item.isHighlighted)
+        let highlighted = item.isEnabled && item.menuHighlighted
         if highlighted {
             NSColor.selectedContentBackgroundColor.setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 0), xRadius: 5, yRadius: 5).fill()
@@ -93,24 +103,11 @@ private final class StatusMenuToggleRow: NSView {
         text.draw(at: NSPoint(x: x, y: floor(bounds.midY - height / 2)), withAttributes: attributes)
     }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
-    }
-
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        pointerInside = false
         pressed = false
-        needsDisplay = true
     }
 
-    override func mouseEntered(with event: NSEvent) { pointerInside = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { pointerInside = false; needsDisplay = true }
     override func mouseDown(with event: NSEvent) { pressed = item?.isEnabled == true }
     override func mouseUp(with event: NSEvent) {
         defer { pressed = false }
@@ -118,8 +115,6 @@ private final class StatusMenuToggleRow: NSView {
     }
 
     override var acceptsFirstResponder: Bool { item?.isEnabled == true }
-    override func becomeFirstResponder() -> Bool { needsDisplay = true; return super.becomeFirstResponder() }
-    override func resignFirstResponder() -> Bool { needsDisplay = true; return super.resignFirstResponder() }
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])

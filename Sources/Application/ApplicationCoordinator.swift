@@ -61,6 +61,14 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
+        entry.onMainMenuTrackingChanged = { [weak self] tracking in
+            guard let self else { return }
+            panels.values.forEach { $0.setMenuOpen(tracking) }
+            if tracking {
+                systemSleep.refresh()
+                login.refresh()
+            }
+        }
         let switches: [StatusModule: NSMenuItem] = [.network: probes.menuItem, .hearing: hearing.menuItem,
                                                     .stopwatch: stopwatch.menuItem, .system: systemStatus.menuItem]
         for module in preferences.order { if let item = switches[module] { menu.addItem(item) } }
@@ -91,11 +99,8 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
         networkPanel.showAllSites = preferences.showAllSites
         networkPanel.setShowAllSites = { [weak preferences] in preferences?.setShowAllSites($0) ?? false }
         networkPanel.configure = { [weak probes] in probes?.configureSites() }
-        networkPanel.openSite = { [weak probes] id, button in
-            probes?.withSiteMenu(id: id) { menu in
-                OperationFeedback.menuScreen = button.window?.screen
-                menu.popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: button.isFlipped ? button.bounds.maxY : button.bounds.minY), in: button)
-            }
+        networkPanel.withSiteMenu = { [weak probes] id, present in
+            probes?.withSiteMenu(id: id, present: present)
         }
         let quit = menu.addItem(withTitle: "退出", action: #selector(quitApp), keyEquivalent: "q")
         quit.target = self
@@ -201,6 +206,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
     }
 
     private func handlePointer(_ event: NSEvent, global: Bool) {
+        guard !networkPanel.ownsSiteMenuEvent(event) else { return }
         if global, statusEntry.handlePanelStatusClick(event) { return }
         let pointer = NSEvent.mouseLocation
         for shell in panels.values { shell.handle(event, at: pointer) }
@@ -237,13 +243,13 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
         panels.values.forEach { $0.resetPosition() }
     }
 
-    func menuWillOpen(_ menu: NSMenu) {
-        panels.values.forEach { $0.setMenuOpen(true) }
-        systemSleep.refresh()
-        login.refresh()
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        StatusMenuToggleItem.setHighlight(in: menu, to: item)
     }
 
-    func menuDidClose(_ menu: NSMenu) { panels.values.forEach { $0.setMenuOpen(false) } }
+    func menuDidClose(_ menu: NSMenu) {
+        StatusMenuToggleItem.setHighlight(in: menu, to: nil)
+    }
 
     @objc private func quitApp() {
         // Leave AppKit's menu selection stack before starting termination.

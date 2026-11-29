@@ -34,6 +34,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
     private var switchingPanels = false
     private var removed = false
     var onLayoutChange: (() -> Void)?
+    var onMainMenuTrackingChanged: ((Bool) -> Void)?
     var onClosePanel: ((Region) -> Void)?
     var onTogglePanel: ((Region, NSRect, NSScreen) -> Void)?
 
@@ -409,6 +410,8 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         OperationFeedback.menuScreen = screen
         trackingMenuOnAnotherScreen = buttonLocation()?.screen != screen
         if let visiblePanel { onClosePanel?(visiblePanel) }
+        // AppKit can request the menu independently of the tracking loop.
+        onMainMenuTrackingChanged?(true)
         synchronizeHighlight()
         let start = ProcessInfo.processInfo.systemUptime
         // WindowServer can consume a click on the status item and return from
@@ -443,6 +446,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         let trackedAnotherScreen = trackingMenuOnAnotherScreen
         trackingMenu = false
         trackingMenuOnAnotherScreen = false
+        onMainMenuTrackingChanged?(false)
         guard !removed else { return }
         // NSMenu consumes the dismissal click. Its terminating mouse event still
         // identifies the actual location; the live pointer alone could also be

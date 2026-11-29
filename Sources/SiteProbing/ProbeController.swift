@@ -1,7 +1,7 @@
 import AppKit
 
 @MainActor
-final class ProbeController: NSObject {
+final class ProbeController: NSObject, NSMenuDelegate {
     private let configurationStore: ProbeConfigurationStore
     private var configurationError: Error?
     private var configuration: ProbeConfiguration {
@@ -59,9 +59,18 @@ final class ProbeController: NSObject {
               let site = configuration.sites.first(where: { $0.id == id }) else { return }
         let item = SiteProbeCommand.menuItem(for: site, target: self, action: #selector(changeSite(_:)))
         guard let menu = item.submenu else { return }
+        menu.delegate = self
         activeSite = (SiteMenuLayout(site), item)
         defer { activeSite = nil }
         present(menu)
+    }
+
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        StatusMenuToggleItem.setHighlight(in: menu, to: item)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        StatusMenuToggleItem.setHighlight(in: menu, to: nil)
     }
 
     func configureSites() { _ = presentSiteSettings() }

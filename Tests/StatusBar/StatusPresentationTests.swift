@@ -228,30 +228,63 @@ final class StatusPresentationTests: XCTestCase {
     func testSiteFilterKeepsQuickConfigurationAnchoredUntilDismissed() throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let anchor = NSRect(x: screen.frame.midX, y: screen.visibleFrame.maxY, width: 30, height: 22)
-        let panel = NetworkPanel()
-        var site = ConnectivityState.Row(id: "id", name: "测试服务", enabled: true)
-        panel.update(.init(rows: [site]))
-        let window = try XCTUnwrap(panel.panelContent.show(anchor, screen, false))
-        defer { panel.panelContent.close() }
-        let card = try XCTUnwrap(window.contentView)
-        func siteButton() -> NSButton? { view(card) { (b: NSButton) in b.toolTip == "测试服务 · 快捷配置" } }
-        let button = try XCTUnwrap(siteButton())
-        panel.openSite = { id, anchor in
-            XCTAssertEqual(id, site.id)
-            XCTAssertTrue(anchor === button)
-            site = .init(id: site.id, name: site.name, enabled: false)
-            panel.update(.init(rows: [site]))
-            XCTAssertTrue(window.protectsInteraction())
-            XCTAssertTrue(siteButton() === button)
+        let outside = NSPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.minY + 1)
+        func pointerEvent(at time: TimeInterval) -> NSEvent {
+            NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: time,
+                               windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
         }
-        button.performClick(nil)
-        XCTAssertNil(siteButton())
-        XCTAssertFalse(window.protectsInteraction())
-        let filter = try XCTUnwrap(view(card) { (b: NSButton) in b.title == "显示所有站点" })
-        panel.setShowAllSites = { $0 }
-        filter.performClick(nil)
-        XCTAssertNotNil(siteButton())
-        XCTAssertFalse(site.enabled)
+        for (clickOpened, pinned) in [(false, false), (true, false), (true, true)] {
+            let entry = StatusEntry()
+            var duringMenu: ((NSView) -> Void)?
+            let panel = NetworkPanel(popUpSiteMenu: { _, view in duringMenu?(view) })
+            let shell = StatusPanelShell(item: entry.item, content: panel.panelContent)
+            panel.keepOpen = { shell.keepPreviewOpen() }
+            defer { shell.stop(); entry.removeForExit() }
+            var site = ConnectivityState.Row(id: "id", name: "测试服务", enabled: true)
+            panel.update(.init(rows: [site]))
+            shell.start()
+            if clickOpened { shell.click(under: anchor, on: screen) }
+            else { shell.show(under: anchor, within: screen.visibleFrame) }
+            let window = try XCTUnwrap(NSApp.windows.first { $0.title == "网络状况" && $0.isVisible } as? StatusPanelWindow)
+            if pinned { window.togglePinned?() }
+            let card = try XCTUnwrap(window.contentView)
+            func siteButton() -> NSButton? { view(card) { (b: NSButton) in b.toolTip == "测试服务 · 快捷配置" } }
+            let button = try XCTUnwrap(siteButton())
+            XCTAssertFalse(window.frame.contains(outside))
+            panel.withSiteMenu = { id, present in
+                XCTAssertEqual(id, site.id)
+                present(NSMenu())
+            }
+            var menuClick: NSEvent?
+            duringMenu = { view in
+                XCTAssertTrue(view === button)
+                XCTAssertEqual(shell.opened, !pinned)
+                XCTAssertEqual(shell.isPinned, pinned)
+                XCTAssertTrue(window.protectsInteraction())
+                let event = pointerEvent(at: ProcessInfo.processInfo.systemUptime)
+                XCTAssertTrue(panel.ownsSiteMenuEvent(event))
+                menuClick = event
+                site = .init(id: site.id, name: site.name, enabled: false)
+                panel.update(.init(rows: [site]))
+                XCTAssertTrue(siteButton() === button)
+            }
+            button.performClick(nil)
+            duringMenu = nil
+            XCTAssertTrue(panel.ownsSiteMenuEvent(try XCTUnwrap(menuClick)))
+            XCTAssertTrue(window.isVisible)
+            XCTAssertNil(siteButton())
+            XCTAssertFalse(window.protectsInteraction())
+
+            let filter = try XCTUnwrap(view(card) { (b: NSButton) in b.title == "显示所有站点" })
+            panel.setShowAllSites = { $0 }
+            filter.performClick(nil)
+            XCTAssertNotNil(siteButton())
+
+            let laterClick = pointerEvent(at: ProcessInfo.processInfo.systemUptime + 1)
+            XCTAssertFalse(panel.ownsSiteMenuEvent(laterClick))
+            shell.handle(laterClick, at: outside)
+            XCTAssertEqual(window.isVisible, pinned)
+        }
     }
 
     @MainActor

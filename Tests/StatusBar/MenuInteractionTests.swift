@@ -65,8 +65,46 @@ final class MenuInteractionTests: XCTestCase {
                 XCTAssertEqual(toggle.accessibilityValue() as? Int, enabled ? 1 : 0)
                 XCTAssertEqual((try? store.read())?.configuration.sites[0].enabled, enabled)
             }
+            let strengths = submenu.items.compactMap { $0 as? StatusMenuToggleItem }.filter { item in
+                guard let command = item.representedObject as? SiteProbeCommand,
+                      case .select(.fresh, _) = command.operation else { return false }
+                return true
+            }
+            XCTAssertGreaterThanOrEqual(strengths.count, 2)
+            for chosen in strengths.prefix(2) {
+                XCTAssertTrue(chosen.view?.accessibilityPerformPress() == true)
+                XCTAssertEqual(strengths.filter { $0.state == .on }, [chosen])
+                let settings = try? store.read().configuration.sites[0][strength: .fresh]
+                guard let command = chosen.representedObject as? SiteProbeCommand,
+                      case let .select(.fresh, id) = command.operation else { return XCTFail("Missing probe strength") }
+                XCTAssertEqual(settings?.selectedID, id)
+            }
         }
         XCTAssertTrue(presented)
         XCTAssertEqual(controller.menuItem.title, "网络状况")
+    }
+
+    func testMenuHighlightMovesSeparatelyFromCheckedState() throws {
+        let checked = StatusMenuToggleItem.make(title: "低频", action: nil)
+        let other = StatusMenuToggleItem.make(title: "均衡", action: nil)
+        let menu = NSMenu()
+        checked.state = .on
+        menu.addItem(checked)
+        menu.addItem(other)
+        let separator = NSMenuItem.separator()
+        menu.addItem(separator)
+        let coordinator = ApplicationCoordinator(dataDirectory: try temporaryDirectory(), defaults: try isolatedDefaults())
+        coordinator.menu(menu, willHighlight: checked)
+        XCTAssertTrue(checked.menuHighlighted)
+        coordinator.menu(menu, willHighlight: other)
+        XCTAssertFalse(checked.menuHighlighted)
+        XCTAssertTrue(other.menuHighlighted)
+        XCTAssertEqual(checked.state, .on)
+        XCTAssertEqual(other.state, .off)
+        coordinator.menu(menu, willHighlight: separator)
+        XCTAssertFalse(other.menuHighlighted)
+        coordinator.menu(menu, willHighlight: other)
+        coordinator.menuDidClose(menu)
+        XCTAssertFalse(other.menuHighlighted)
     }
 }
