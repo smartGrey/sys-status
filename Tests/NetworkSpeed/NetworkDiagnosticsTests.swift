@@ -193,6 +193,67 @@ final class NetworkDiagnosticsTests: XCTestCase {
         XCTAssertEqual(test.state, .idle)
     }
 
+    func testDisplayEditorFromPreviewAndPinnedPanel() async throws {
+        let model = NetworkPanel()
+        let entry = StatusEntry()
+        let shell = StatusPanelShell(item: entry.item, content: model.panelContent)
+        model.keepOpen = { shell.keepPreviewOpen() }
+        model.saveDisplaySettings = { [weak model] in model?.displaySettings = $0; return true }
+        defer { shell.stop(); entry.removeForExit() }
+        let screen = try XCTUnwrap(NSScreen.main)
+        let anchor = CGRect(x: screen.frame.midX, y: screen.visibleFrame.maxY, width: 44, height: 20)
+        shell.start()
+        shell.show(under: anchor, within: screen.visibleFrame)
+        let panel = try XCTUnwrap(NSApp.windows.first { $0.title == "网络状况" && $0.isVisible })
+        let card = try XCTUnwrap(panel.contentView)
+        let settings = try XCTUnwrap(view(card) { (b: NSButton) in b.title == "显示设置" })
+        let pin = try XCTUnwrap(view(card) { (b: NSButton) in b.accessibilityLabel() == "固定在最前" })
+        func field() -> NSTextField? {
+            NSApp.windows.filter(\.isVisible).compactMap(\.contentView).compactMap { root in
+                view(root) { (f: NSTextField) in f.accessibilityLabel() == "响应耗时超过（毫秒）" }
+            }.first
+        }
+        XCTAssertTrue(shell.previewing)
+        settings.performClick(nil)
+        try await waitUntil { field() != nil }
+        XCTAssertTrue(shell.opened)
+        XCTAssertTrue(shell.editing)
+        let number = try XCTUnwrap(field())
+        let window = try XCTUnwrap(number.window)
+        let root = try XCTUnwrap(window.contentView)
+        func type(_ text: String) throws -> NSTextView {
+            XCTAssertTrue(window.makeFirstResponder(number))
+            let editor = try XCTUnwrap(number.currentEditor() as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+            return editor
+        }
+        try type("420").insertNewline(nil)
+        XCTAssertEqual(model.displaySettings.slowMilliseconds, 420)
+        let picker = try XCTUnwrap(view(root) { (p: NSPopUpButton) in p.accessibilityLabel() == "响应耗时超过时的颜色" })
+        picker.selectItem(withTitle: "湖蓝")
+        XCTAssertTrue(picker.sendAction(picker.action, to: picker.target))
+        XCTAssertEqual(model.displaySettings.slowColor, .blue)
+        _ = try type("-1")
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        XCTAssertEqual(number.stringValue, "420")
+        XCTAssertNotNil(view(root) { (f: NSTextField) in f.stringValue == "响应耗时须为正整数" })
+        _ = try type("600")
+        settings.performClick(nil)
+        try await waitUntil { field() == nil }
+        XCTAssertEqual(model.displaySettings.slowMilliseconds, 600)
+        pin.performClick(nil)
+        XCTAssertTrue(shell.isPinned)
+        settings.performClick(nil)
+        try await waitUntil { field() != nil }
+        let reopened = try XCTUnwrap(field()?.window?.contentView)
+        let reset = try XCTUnwrap(view(reopened) { (b: NSButton) in b.title == "恢复默认" })
+        reset.performClick(nil)
+        XCTAssertEqual(model.displaySettings, NetworkDisplaySettings())
+        shell.hide()
+        try await waitUntil { field() == nil }
+    }
+
     func testPartialResultShowsHTTPStatusAndRetry() {
         let card = HoverCard()
         let result = BandwidthResult(download: .measured(10), upload: .failed(.http(413)), date: Date())
@@ -209,9 +270,18 @@ final class NetworkDiagnosticsTests: XCTestCase {
         let result = BandwidthResult(download: .measured(46.7), upload: .measured(8.2), date: Date())
         card.showDiagnostics(wireless, .complete(result))
         let summary = try XCTUnwrap(view(card) { (_: NetworkSummary) in true })
-        for (width, overflows) in [(540.0, false), (320.0, true)] {
+        for (width, overflows) in [(625.0, false), (320.0, true)] {
             card.frame.size = card.update(.init(), availableHeight: 300, availableWidth: width)
             card.layoutSubtreeIfNeeded()
+            let settings = try XCTUnwrap(view(card) { (b: NSButton) in b.title == "显示设置" })
+            let measure = try XCTUnwrap(view(card) { (b: NSButton) in b.title == "公网测速" })
+            let pin = try XCTUnwrap(view(card) { (b: NSButton) in b.accessibilityLabel() == "固定在最前" })
+            XCTAssertGreaterThanOrEqual(summary.frame.width, 40)
+            XCTAssertLessThanOrEqual(summary.frame.maxX, measure.frame.minX)
+            XCTAssertLessThan(measure.frame.maxX, settings.frame.minX)
+            XCTAssertEqual(settings.frame.midY, pin.frame.midY)
+            XCTAssertEqual(settings.frame.height, measure.frame.height)
+            XCTAssertEqual(pin.frame.minX - settings.frame.maxX, 7)
             XCTAssertEqual(summary.hasHorizontalScroller, overflows)
             let rates = try XCTUnwrap(view(summary) { (field: NSTextField) in field.stringValue.hasPrefix("↓") })
             XCTAssertEqual(rates.stringValue.components(separatedBy: " MB/s").count, 3)

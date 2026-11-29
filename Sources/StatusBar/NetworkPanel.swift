@@ -7,6 +7,11 @@ final class NetworkPanel {
     private var wirelessSampling: Task<Void, Never>?
     private var association: WirelessAssociationObserver?
     private let bandwidth: BandwidthTest
+    var displaySettings = NetworkDisplaySettings() {
+        didSet { if anchor != nil { card.setDisplaySettings(displaySettings) } }
+    }
+    var saveDisplaySettings: ((NetworkDisplaySettings) -> Bool)?
+    private var displayPopover: NSPopover?
     var keepOpen: (() -> Void)?
     var bandwidthBusyChanged: ((Bool) -> Void)?
 
@@ -63,6 +68,7 @@ final class NetworkPanel {
         card.measureBandwidth = { [weak self] in self?.toggleBandwidthTest() }
         card.probeNow = { [weak self] in self?.probeNow?() }
         card.togglePin = { [weak self] in self?.window?.togglePinned?() }
+        card.openDisplaySettings = { [weak self] in self?.showDisplaySettings(from: $0) }
         card.openSettings = { [weak self] in self?.configure?() }
         card.toggleSites = { [weak self] value in
             guard let self else { return }
@@ -88,6 +94,24 @@ final class NetworkPanel {
             self?.layout()
         })
     }
+    private func showDisplaySettings(from button: NSButton) {
+        if let displayPopover, displayPopover.isShown {
+            displayPopover.performClose(nil)
+            return
+        }
+        keepOpen?()
+        let editor = NetworkDisplayEditor(settings: displaySettings) { [weak self] in
+            self?.saveDisplaySettings?($0) ?? false
+        }
+        let popover = NSPopover()
+        popover.animates = false
+        popover.behavior = .transient
+        popover.contentViewController = editor
+        popover.delegate = editor
+        displayPopover = popover
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    }
+
     private func presentSite(_ id: String, from view: NSView) {
         card.trackingSiteID = id
         defer { card.trackingSiteID = nil; layout() }
@@ -107,6 +131,7 @@ final class NetworkPanel {
         anchor = rect
         let window = window ?? makePanel()
         self.window = window
+        card.setDisplaySettings(displaySettings)
         layout()
         card.setTimeline(readTimeline())
         card.showDiagnostics(wireless, bandwidth.state)
@@ -116,6 +141,8 @@ final class NetworkPanel {
         return window
     }
     private func close() {
+        displayPopover?.close()
+        displayPopover = nil
         wirelessSampling?.cancel()
         wirelessSampling = nil
         wireless = WirelessLink()
@@ -147,7 +174,9 @@ final class NetworkPanel {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true
-        window.protectsInteraction = { [weak card] in card?.trackingSiteID != nil }
+        window.protectsInteraction = { [weak self] in
+            self?.card.trackingSiteID != nil || self?.displayPopover?.isShown == true
+        }
         window.contentView = card
         window.pinChanged = { [weak card] in card?.setPinned($0) }
         return window

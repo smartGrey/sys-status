@@ -18,14 +18,17 @@ final class FormButton: NSButton {
 @MainActor
 private final class FormField: NSTextField, NSTextFieldDelegate {
     let changed: (String) -> Void
-    init(_ text: String, label: String, topic: HelpField, locked: Bool = false, changed: @escaping (String) -> Void) {
+    init(_ text: String, label: String, topic: HelpField, locked: Bool = false, cell: NSTextFieldCell? = nil,
+         changed: @escaping (String) -> Void) {
         self.changed = changed
         super.init(frame: .zero)
+        if let cell { self.cell = cell }
         stringValue = text
         isEditable = !locked
         isSelectable = true
-        isBezeled = !locked
-        drawsBackground = !locked
+        isBezeled = true
+        drawsBackground = true
+        if locked { textColor = .secondaryLabelColor }
         lineBreakMode = .byTruncatingTail
         setAccessibilityLabel(label)
         topic.attach(to: self, readOnly: locked)
@@ -33,6 +36,38 @@ private final class FormField: NSTextField, NSTextFieldDelegate {
     }
     required init?(coder: NSCoder) { nil }
     func controlTextDidChange(_ obj: Notification) { changed(stringValue) }
+}
+
+@MainActor
+private final class SiteNameCell: NSTextFieldCell {
+    private let trailingInset: CGFloat = 8
+    private var note = NSAttributedString()
+    private var noteSize = NSSize.zero
+
+    func updateNote(_ value: String, in field: NSTextField) {
+        guard value != note.string else { return }
+        note = NSAttributedString(string: value, attributes: [
+            .font: NSFont.systemFont(ofSize: 11),
+            .foregroundColor: NSColor.secondaryLabelColor
+        ])
+        noteSize = note.size()
+        // A site can be enabled from the network panel while its name is being edited.
+        if let editorClip = field.currentEditor()?.superview as? NSClipView, editorClip.superview === field {
+            editorClip.frame = drawingRect(forBounds: field.bounds)
+        }
+        field.needsDisplay = true
+    }
+
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        var nameRect = super.drawingRect(forBounds: rect)
+        if note.length > 0 { nameRect.size.width = max(0, rect.maxX - trailingInset - ceil(noteSize.width) - 6 - nameRect.minX) }
+        return nameRect
+    }
+
+    override func drawInterior(withFrame frame: NSRect, in view: NSView) {
+        super.drawInterior(withFrame: frame, in: view)
+        note.draw(at: NSPoint(x: frame.maxX - trailingInset - ceil(noteSize.width), y: frame.midY - noteSize.height / 2))
+    }
 }
 
 @MainActor
@@ -70,7 +105,7 @@ final class SiteEditor: NSView {
     private var cells: [SiteColumn: NSView] = [:]
     private var fields: [SiteFormField: NSTextField] = [:]
     private var arrow: NSButton?
-    private var siteNote: NSTextField?
+    private var siteName: NSTextField?
     private var laneLabels: [ProbeLane: [NSTextField]] = [:]
     private var addMenus: [ProbeLane: NSPopUpButton] = [:]
     private struct PersonalRow {
@@ -128,9 +163,10 @@ final class SiteEditor: NSView {
         if let cell = cells[column] { return cell }
         let locked = draft.source.isBuiltIn
         let tcp = draft.source.endpoint.type == .tcp
-        func input(_ key: WritableKeyPath<SiteForm, String>, _ placeholder: String, topic: HelpField? = nil) -> NSTextField {
+        func input(_ key: WritableKeyPath<SiteForm, String>, _ placeholder: String, topic: HelpField? = nil,
+                   cell: NSTextFieldCell? = nil) -> NSTextField {
             let topic = topic ?? column.topic
-            let field = FormField(draft.form[keyPath: key], label: topic.rawValue, topic: topic, locked: locked) { [weak self] value in
+            let field = FormField(draft.form[keyPath: key], label: topic.rawValue, topic: topic, locked: locked, cell: cell) { [weak self] value in
                 self?.draft.form[keyPath: key] = value
                 self?.changed()
             }
@@ -143,12 +179,9 @@ final class SiteEditor: NSView {
         case .name:
             let toggle = disclosure("展开或折叠" + draft.title, open: draft.expanded) { [weak self] in self?.toggle() }
             arrow = toggle
-            let name = input(\.name, "留空使用主机名")
-            let note = text("", secondary: true)
-            note.font = .systemFont(ofSize: 11)
-            note.setContentCompressionResistancePriority(.required, for: .horizontal)
-            siteNote = note
-            let line = NSStackView(views: [toggle, name, note])
+            let name = input(\.name, "留空使用主机名", cell: SiteNameCell(textCell: ""))
+            siteName = name
+            let line = NSStackView(views: [toggle, name])
             line.spacing = 4
             line.distribution = .fill
             control = line
@@ -156,23 +189,24 @@ final class SiteEditor: NSView {
             let field = input(\.address, tcp ? "主机名或 IP" : "example.com/health", topic: tcp ? .host : .address)
             fields[.address] = field
             control = field
-        case .method where tcp:
-            let label = text("TCP")
-            HelpField.host.attach(to: label)
-            control = label
-        case .method where locked:
-            let method = text(draft.form.method.rawValue)
-            method.setAccessibilityLabel(column.topic.rawValue)
-            column.topic.attach(to: method, readOnly: true)
-            control = method
         case .method:
-            let method = FormPopup(titles: ProbeMethod.allCases.map(\.rawValue)) { [weak self] index in
-                self?.draft.form.method = ProbeMethod.allCases[index]
-                self?.changed()
+            let titles = tcp ? ["TCP"] : ProbeMethod.allCases.map(\.rawValue)
+            let method = FormPopup(titles: titles) { [weak self] index in
+                guard let self, !locked, !tcp, titles.indices.contains(index),
+                      let selection = ProbeMethod(rawValue: titles[index]) else { return }
+                draft.form.method = selection
+                changed()
             }
-            method.selectItem(withTitle: draft.form.method.rawValue)
+            method.selectItem(withTitle: tcp ? "TCP" : draft.form.method.rawValue)
+            method.isEnabled = !locked && !tcp
             method.setAccessibilityLabel(column.topic.rawValue)
-            column.topic.attach(to: method, readOnly: locked)
+            if tcp {
+                let hint = "TCP 端口探测使用新建连接。连接成功即完成探测。"
+                method.toolTip = hint
+                method.setAccessibilityHelp(hint)
+            } else {
+                column.topic.attach(to: method, readOnly: locked)
+            }
             control = method
         case .codes where tcp:
             let field = input(\.port, "1–65535", topic: .port)
@@ -197,9 +231,15 @@ final class SiteEditor: NSView {
     }
 
     private func updateSite() {
-        siteNote?.stringValue = [draft.source.isBuiltIn ? "内置" : "", draft.source.enabled ? "" : "未启用"]
-            .filter { !$0.isEmpty }.joined(separator: " · ")
-        siteNote?.isHidden = siteNote?.stringValue.isEmpty == true
+        if let siteName, let cell = siteName.cell as? SiteNameCell {
+            let note = [draft.source.isBuiltIn ? "内置" : "", draft.source.enabled ? "" : "未启用"]
+                .filter { !$0.isEmpty }.joined(separator: " · ")
+            cell.updateNote(note, in: siteName)
+            let help = [note, HelpField.name.tip(readOnly: draft.source.isBuiltIn)]
+                .filter { !$0.isEmpty }.joined(separator: "。")
+            siteName.toolTip = help
+            siteName.setAccessibilityHelp(help)
+        }
         arrow?.state = draft.expanded ? .on : .off
         arrow?.setAccessibilityLabel("展开或折叠" + draft.title)
         if let addressField {

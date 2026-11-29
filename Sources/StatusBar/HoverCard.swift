@@ -81,7 +81,7 @@ private final class HoverSiteRow: NSView {
 
     @objc private func open() { if let site { openSite?(site.id, nameButton) } }
 
-    func update(_ row: ConnectivityState.Row) {
+    func update(_ row: ConnectivityState.Row, display: NetworkDisplaySettings) {
         site = row
         name.stringValue = row.name
         name.setAccessibilityElement(false)
@@ -95,17 +95,17 @@ private final class HoverSiteRow: NSView {
         case .red: .systemRed
         }
         for (field, lane) in [(percentages[0], ProbeLane.daily), (percentages[2], .fresh)] {
-            let value = row.percentage(for: lane)
-            field.stringValue = value
-            field.textColor = value == "100" || value == "—" ? .secondaryLabelColor : HoverPalette.warning
+            let value = row.displayedPercentage(for: lane)
+            field.stringValue = value.map(String.init) ?? "—"
+            field.textColor = display.percentageColor(value)
         }
     }
 
-    func setTiming(_ timeline: ProbeTimeline) {
+    func setTiming(_ timeline: ProbeTimeline, display: NetworkDisplaySettings) {
         guard let site else { return }
         let lanes = timeline.lanes[site.id]
-        daily.configure(lanes?[.daily], name: site.name + " · 复用", enabled: site.enabled && site.dailySettings.enabled)
-        fresh.configure(lanes?[.fresh], name: site.name + " · 新建", enabled: site.enabled && site.freshSettings.enabled)
+        daily.configure(lanes?[.daily], name: site.name + " · 复用", enabled: site.enabled && site.dailySettings.enabled, display: display)
+        fresh.configure(lanes?[.fresh], name: site.name + " · 新建", enabled: site.enabled && site.freshSettings.enabled, display: display)
     }
 }
 
@@ -222,6 +222,9 @@ private final class HoverDragSurface: PanelDragView {
 final class HoverCard: NSBox {
     private let summary = NetworkSummary()
     private let bandwidth = HoverButton(title: "公网测速", target: nil, action: nil)
+    private let displayButton = HoverButton(title: "显示设置", target: nil, action: nil)
+    var openDisplaySettings: ((NSButton) -> Void)?
+    private var display = NetworkDisplaySettings()
     private var summaryTipRect: NSRect?
     var measureBandwidth: (() -> Void)?
     private let heading = label("网络状况", size: 17)
@@ -261,11 +264,15 @@ final class HoverCard: NSBox {
         contentView = NSView()
         heading.font = .systemFont(ofSize: 17, weight: .semibold)
         heading.textColor = .labelColor
-        bandwidth.target = self
+        for button in [bandwidth, displayButton] {
+            button.target = self
+            button.bezelStyle = .rounded
+            button.controlSize = .mini
+            button.font = .systemFont(ofSize: 12)
+        }
         bandwidth.action = #selector(measure)
-        bandwidth.bezelStyle = .rounded
-        bandwidth.controlSize = .mini
-        bandwidth.font = .systemFont(ofSize: 12)
+        displayButton.action = #selector(displaySettingsClicked)
+        displayButton.toolTip = "调整所有站点的高亮和等待条"
         configure.target = self
         configure.action = #selector(settingsClicked)
         allSites.target = self
@@ -286,7 +293,7 @@ final class HoverCard: NSBox {
         dragSurface.autoresizingMask = [.width, .height]
         dragSurface.frame = contentView?.bounds ?? .zero
         setPinned(false)
-        for view in [heading, tableScroll, footer, summary, dragSurface, configure, allSites, action, bandwidth, pin] { contentView?.addSubview(view) }
+        for view in [heading, tableScroll, footer, summary, dragSurface, configure, allSites, action, bandwidth, displayButton, pin] { contentView?.addSubview(view) }
         for scroll in [tableScroll, bodyScroll] {
             scroll.drawsBackground = false
             scroll.scrollerStyle = .overlay
@@ -344,6 +351,7 @@ final class HoverCard: NSBox {
         [summary.wirelessTip, summary.resultTip].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
+    @objc private func displaySettingsClicked() { openDisplaySettings?(displayButton) }
     @objc private func settingsClicked() { openSettings?() }
     @objc private func filterClicked() { toggleSites?(allSites.state == .on) }
     @objc private func probe() { probeNow?() }
@@ -370,7 +378,7 @@ final class HoverCard: NSBox {
 
     func canDrag(at pointInWindow: NSPoint) -> Bool {
         guard dragSurface.bounds.contains(dragSurface.convert(pointInWindow, from: nil)) else { return false }
-        return siteButton(at: pointInWindow) == nil && ![pin, action, configure, allSites, bandwidth].contains { $0.bounds.contains($0.convert(pointInWindow, from: nil)) }
+        return siteButton(at: pointInWindow) == nil && ![pin, action, configure, allSites, bandwidth, displayButton].contains { $0.bounds.contains($0.convert(pointInWindow, from: nil)) }
     }
 
     fileprivate func scrollContent(with event: NSEvent) {
@@ -394,10 +402,20 @@ final class HoverCard: NSBox {
         updateClock()
     }
 
+    func setDisplaySettings(_ value: NetworkDisplaySettings) {
+        guard display != value else { return }
+        display = value
+        for row in rows {
+            if let site = row.site { row.update(site, display: display) }
+            row.setTiming(timeline, display: display)
+        }
+        refreshTime()
+    }
+
     func setTimeline(_ value: ProbeTimeline) {
         guard timeline != value else { return }
         timeline = value
-        rows.forEach { $0.setTiming(value) }
+        rows.forEach { $0.setTiming(value, display: display) }
         updateClock()
         refreshTime()
     }
@@ -444,7 +462,8 @@ final class HoverCard: NSBox {
     }
 
     private func layoutHeader(in size: NSSize) {
-        let inset: CGFloat = 18
+        let narrow = size.width < 400
+        let inset: CGFloat = narrow ? 12 : 18
         let bottom = size.height - NetworkHeaderLine.insetFromTop
         let titleSize = heading.intrinsicContentSize
         let titleY = NetworkHeaderLine.textOrigin(heading, height: titleSize.height, bottom: bottom,
@@ -452,11 +471,15 @@ final class HoverCard: NSBox {
         heading.frame = NSRect(x: inset, y: titleY,
                                width: ceil(titleSize.width) + 6, height: titleSize.height)
         // Align the visible symbol within its larger hit area.
-        pin.frame = NSRect(x: size.width - 55, y: bottom - 10, width: 37, height: 35)
-        let buttonWidth: CGFloat = 74
-        let actionGap: CGFloat = 8
-        let summaryX = heading.frame.maxX + 11
-        let available = max(0, pin.frame.minX - summaryX - buttonWidth - actionGap - 4)
+        let pinWidth: CGFloat = narrow ? 29 : 37
+        pin.frame = NSRect(x: size.width - inset - pinWidth, y: bottom - 10, width: pinWidth, height: 35)
+        let buttonWidth: CGFloat = narrow ? 64 : 74
+        let actionGap: CGFloat = narrow ? 4 : 8
+        let summaryX = heading.frame.maxX + (narrow ? 5 : 11)
+        let settingsHeight: CGFloat = 26
+        displayButton.frame = NSRect(x: pin.frame.minX - 7 - buttonWidth, y: pin.frame.midY - settingsHeight / 2,
+                                     width: buttonWidth, height: settingsHeight)
+        let available = max(0, displayButton.frame.minX - summaryX - buttonWidth - 2 * actionGap)
         summary.frame = summary.frame(at: summaryX, bottom: bottom, available: available)
         // The rounded mini bezel sits 2.5 points below the text's lower edge.
         bandwidth.frame = NSRect(x: summary.frame.maxX + actionGap, y: bottom - 8, width: buttonWidth, height: 26)
@@ -511,8 +534,8 @@ final class HoverCard: NSBox {
             }
             let row = rows[index]
             if row.site != site {
-                row.update(site)
-                row.setTiming(timeline)
+                row.update(site, display: display)
+                row.setTiming(timeline, display: display)
             }
         }
         updateClock()

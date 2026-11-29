@@ -293,7 +293,8 @@ final class StatusPresentationTests: XCTestCase {
         let config = try XCTUnwrap(view(card) { (button: NSButton) in button.title == "探测配置" })
         let all = try XCTUnwrap(view(card) { (button: NSButton) in button.title == "显示所有站点" })
         let speedTest = try XCTUnwrap(view(card) { (button: NSButton) in button.title == "公网测速" })
-        let controls = [pin, probe, site, config, all, speedTest]
+        let display = try XCTUnwrap(view(card) { (button: NSButton) in button.title == "显示设置" })
+        let controls = [pin, probe, site, config, all, speedTest, display]
         for x in stride(from: 3.0, to: card.bounds.width, by: 13) {
             for y in stride(from: 3.0, to: card.bounds.height, by: 13) {
                 let point = NSPoint(x: x, y: y)
@@ -380,6 +381,28 @@ final class StatusPresentationTests: XCTestCase {
         }
         XCTAssertNotNil(view(card) { (field: NSTextField) in field.stringValue == "—" && field.textColor == .secondaryLabelColor })
         XCTAssertNil(view(card) { (field: NSTextField) in field.stringValue == "—" && field.textColor == HoverPalette.warning })
+        let display = NetworkDisplaySettings(slowMilliseconds: 801, minimumSuccessPercent: 80, waitMilliseconds: 0,
+                                             slowColor: .blue, successColor: .teal)
+        card.setDisplaySettings(display)
+        let expected: [(String, NSColor)] = [("80", .secondaryLabelColor), ("0", display.successColor.color),
+                                             ("801 ms", .labelColor), ("连接被拒绝", HoverPalette.warning)]
+        for (value, color) in expected {
+            let field = try XCTUnwrap(view(card) { (field: NSTextField) in field.stringValue == value })
+            XCTAssertEqual(field.textColor?.usingColorSpace(.sRGB), color.usingColorSpace(.sRGB), value)
+        }
+        let timing = try XCTUnwrap(view(card) { (cell: ProbeTimingView) in cell.accessibilityLabel() == "Google · 新建" })
+        XCTAssertNil(timing.liveWaitDetail(at: now - 7.001))
+        XCTAssertNotNil(timing.liveWaitDetail(at: now - 7))
+        var revised = display
+        revised.slowMilliseconds = 799
+        revised.waitMilliseconds = 500
+        card.setDisplaySettings(revised)
+        let slowLabel = try XCTUnwrap(view(timing) { (field: NSTextField) in field.stringValue == "800 ms" })
+        XCTAssertEqual(slowLabel.textColor?.usingColorSpace(.sRGB), revised.slowColor.color.usingColorSpace(.sRGB))
+        XCTAssertFalse(try XCTUnwrap(timing.liveWaitDetail(at: now - 0.501)).contains("请求 2"))
+        XCTAssertTrue(try XCTUnwrap(timing.liveWaitDetail(at: now - 0.5)).contains("请求 2"))
+        card.setDisplaySettings(.init())
+
         XCTAssertNil(card.clock)
         card.setVisible(true)
         let clock = try XCTUnwrap(card.clock)

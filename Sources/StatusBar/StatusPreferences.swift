@@ -8,7 +8,10 @@ final class StatusPreferences: ObservableObject {
         let version: Int
         let order: [String]
         let showAllSites: Bool
+        let networkDisplay: NetworkDisplaySettings?
     }
+    private(set) var networkDisplay = NetworkDisplaySettings()
+    var networkDisplayChanged: ((NetworkDisplaySettings) -> Void)?
     private(set) var showAllSites = false
     private let url: URL
     private var readError: Error?
@@ -25,9 +28,13 @@ final class StatusPreferences: ObservableObject {
             if let legacy = try? decoder.decode([String].self, from: data) {
                 identifiers = legacy
                 showAllSites = false
+                networkDisplay = NetworkDisplaySettings()
             } else {
                 let document = try decoder.decode(Document.self, from: data)
                 guard document.version == 1 else { throw CocoaError(.coderReadCorrupt) }
+                let display = document.networkDisplay ?? NetworkDisplaySettings()
+                guard display.isValid else { throw CocoaError(.coderReadCorrupt) }
+                networkDisplay = display
                 identifiers = document.order
                 showAllSites = document.showAllSites
             }
@@ -36,12 +43,13 @@ final class StatusPreferences: ObservableObject {
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile { readError = nil }
         catch { readError = error }
         didChange?(order)
+        networkDisplayChanged?(networkDisplay)
     }
 
     func save(_ next: [StatusModule]) {
         let next = StatusModule.ordered(next)
         guard next != order else { return }
-        if persist(order: next, showAllSites: showAllSites) {
+        if persist(order: next, showAllSites: showAllSites, networkDisplay: networkDisplay) {
             order = next
             didChange?(next)
         }
@@ -49,15 +57,25 @@ final class StatusPreferences: ObservableObject {
 
     func setShowAllSites(_ value: Bool) -> Bool {
         guard showAllSites != value else { return true }
-        guard persist(order: order, showAllSites: value) else { return false }
+        guard persist(order: order, showAllSites: value, networkDisplay: networkDisplay) else { return false }
         showAllSites = value
         return true
     }
 
-    private func persist(order: [StatusModule], showAllSites: Bool) -> Bool {
+    func setNetworkDisplay(_ value: NetworkDisplaySettings) -> Bool {
+        guard value.isValid else { return false }
+        guard value != networkDisplay else { return true }
+        guard persist(order: order, showAllSites: showAllSites, networkDisplay: value) else { return false }
+        networkDisplay = value
+        networkDisplayChanged?(value)
+        return true
+    }
+
+    private func persist(order: [StatusModule], showAllSites: Bool, networkDisplay: NetworkDisplaySettings) -> Bool {
         do {
             if let readError { throw readError }
-            try AppDataFile.write(Document(version: 1, order: order.map(\.rawValue), showAllSites: showAllSites), to: url)
+            try AppDataFile.write(Document(version: 1, order: order.map(\.rawValue), showAllSites: showAllSites,
+                                           networkDisplay: networkDisplay), to: url)
             return true
         } catch {
             NSAlert(error: error).runModal()

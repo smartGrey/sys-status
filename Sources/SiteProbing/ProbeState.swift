@@ -58,12 +58,14 @@ struct SuccessCount: Equatable {
     var successes = 0
     var completed = 0
 
-    var percent: String {
-        guard completed > 0 else { return "—" }
-        if successes == 0 { return "0" }
-        if successes == completed { return "100" }
+    var percent: String { percentage.map(String.init) ?? "—" }
+
+    var percentage: Int? {
+        guard completed > 0 else { return nil }
+        if successes == 0 { return 0 }
+        if successes == completed { return 100 }
         let rounded = Int((100 * Double(successes) / Double(completed)).rounded())
-        return String(min(99, max(1, rounded)))
+        return min(99, max(1, rounded))
     }
 
     var spoken: String {
@@ -209,9 +211,13 @@ struct ConnectivityState: Equatable {
         }
 
         func percentage(for lane: ProbeLane) -> String {
+            displayedPercentage(for: lane).map(String.init) ?? "—"
+        }
+
+        func displayedPercentage(for lane: ProbeLane) -> Int? {
             let settings = lane == .daily ? dailySettings : freshSettings
-            guard enabled, settings.enabled else { return "—" }
-            return (lane == .daily ? dailyCount : freshCount).percent
+            guard enabled, settings.enabled else { return nil }
+            return (lane == .daily ? dailyCount : freshCount).percentage
         }
 
         func text(for lane: ProbeLane) -> String {

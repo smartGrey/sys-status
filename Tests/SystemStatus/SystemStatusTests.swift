@@ -306,6 +306,19 @@ final class SystemStatusTests: XCTestCase {
         prefs.restore()
         XCTAssertEqual(prefs.order, [.system, .stopwatch, .network, .hearing])
         XCTAssertFalse(prefs.showAllSites)
+        XCTAssertEqual(prefs.networkDisplay, NetworkDisplaySettings())
+        let oldDocument = #"{"version":1,"order":["system","stopwatch","network","hearing"],"showAllSites":true}"#
+        try Data(oldDocument.utf8).write(to: url)
+        prefs.restore()
+        XCTAssertTrue(prefs.showAllSites)
+        XCTAssertEqual(prefs.networkDisplay, NetworkDisplaySettings())
+        let custom = NetworkDisplaySettings(slowMilliseconds: 1234, minimumSuccessPercent: 0, waitMilliseconds: 0,
+                                            slowColor: .violet, successColor: .amber)
+        XCTAssertTrue(prefs.setNetworkDisplay(custom))
+        XCTAssertFalse(prefs.setNetworkDisplay(.init(slowMilliseconds: 0)))
+        XCTAssertFalse(prefs.setNetworkDisplay(.init(minimumSuccessPercent: 101)))
+        XCTAssertFalse(prefs.setNetworkDisplay(.init(waitMilliseconds: -1)))
+        XCTAssertTrue(prefs.setShowAllSites(false))
         XCTAssertTrue(prefs.setShowAllSites(true))
         let reopened = StatusPreferences(url: url)
         reopened.restore()
@@ -315,6 +328,7 @@ final class SystemStatusTests: XCTestCase {
         prefs.restore()
         XCTAssertTrue(prefs.showAllSites)
         XCTAssertEqual(prefs.order.first, .network)
+        XCTAssertEqual(prefs.networkDisplay, custom)
     }
 
     func testBatteryFootprintAndStatusRegion() throws {

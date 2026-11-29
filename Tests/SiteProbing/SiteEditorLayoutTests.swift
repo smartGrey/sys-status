@@ -4,6 +4,41 @@ import XCTest
 
 final class SiteEditorLayoutTests: XCTestCase {
     @MainActor
+    func testSiteCellsUseTheSameControlsForEditableAndFixedValues() throws {
+        let builtIn = SiteDraft(ProbeSite.builtIns[0])
+        let custom = SiteDraft(try ProbeSite.custom(name: "Example", address: "example.com"))
+        var nameFrames: [NSRect] = []
+        for draft in [builtIn, custom, SiteDraft.new(type: .tcp)] {
+            let editor = SiteEditor(draft: draft) { _ in }
+            let tcp = draft.source.endpoint.type == .tcp
+            let locked = draft.source.isBuiltIn
+            for column in [SiteColumn.name, .address, .codes] {
+                let field = try XCTUnwrap(view(editor.siteCell(column)) { (f: NSTextField) in f.isBezeled })
+                XCTAssertEqual(field.isEditable, !locked)
+                XCTAssertTrue(field.isSelectable)
+                XCTAssertTrue(field.drawsBackground)
+            }
+            let method = try XCTUnwrap(view(editor.siteCell(.method)) { (_: NSPopUpButton) in true })
+            XCTAssertEqual(method.isEnabled, !locked && !tcp)
+            XCTAssertEqual(method.titleOfSelectedItem, tcp ? "TCP" : draft.form.method.rawValue)
+            if tcp { XCTAssertEqual(method.itemTitles, ["TCP"]) }
+            let nameCell = editor.siteCell(.name)
+            nameCell.setFrameSize(NSSize(width: 198, height: 29))
+            nameCell.layoutSubtreeIfNeeded()
+            let name = try XCTUnwrap(view(nameCell) { (f: NSTextField) in f.isBezeled })
+            nameFrames.append(name.convert(name.bounds, to: nameCell))
+            XCTAssertEqual(name.stringValue, draft.form.name)
+            if locked || tcp {
+                XCTAssertTrue(name.accessibilityHelp()?.contains(locked ? "内置" : "未启用") == true)
+                let textRect = try XCTUnwrap(name.cell).drawingRect(forBounds: name.bounds)
+                XCTAssertLessThan(textRect.maxX, name.bounds.maxX - 22)
+            }
+        }
+        XCTAssertEqual(nameFrames[1], nameFrames[0])
+        XCTAssertEqual(nameFrames[2], nameFrames[0])
+    }
+
+    @MainActor
     func testStoppedLaneCanDeleteItsPreviouslySelectedStrength() throws {
         var site = try ProbeSite.custom(name: "Example", address: "https://example.com/")
         let original = ProbeStrength(id: "original", name: "原有配置", values: ProbeLane.daily.strengths[0].values)

@@ -85,6 +85,8 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
         entry.onModulesChanged = { [weak preferences, weak entry] in
             preferences?.enabled = Set(entry?.enabledModules ?? [])
         }
+        preferences.networkDisplayChanged = { [weak networkPanel] in networkPanel?.displaySettings = $0 }
+        networkPanel.saveDisplaySettings = { [weak preferences] in preferences?.setNetworkDisplay($0) ?? false }
         preferences.restore()
         networkPanel.showAllSites = preferences.showAllSites
         networkPanel.setShowAllSites = { [weak preferences] in preferences?.setShowAllSites($0) ?? false }

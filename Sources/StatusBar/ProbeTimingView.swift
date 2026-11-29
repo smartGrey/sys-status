@@ -4,7 +4,7 @@ import CoreText
 // The result, wait track, and next-dispatch clock have identical coordinates in both groups.
 @MainActor
 final class ProbeTimingView: NSView {
-    private static let minimumVisibleWait: TimeInterval = 0.25
+    private var minimumVisibleWait: TimeInterval = NetworkDisplaySettings().minimumWait
     private static let columnGap: CGFloat = 8
     static let resultRect = NSRect(x: 0, y: 0, width: 90, height: 34)
     static let waitRect = NSRect(x: resultRect.maxX + columnGap, y: 0, width: 86, height: resultRect.height)
@@ -34,16 +34,13 @@ final class ProbeTimingView: NSView {
 
     required init?(coder: NSCoder) { nil }
 
-    func configure(_ timing: ProbeLaneTimeline?, name: String, enabled: Bool) {
-        timeline = timing
+    func configure(_ timing: ProbeLaneTimeline?, name: String, enabled: Bool, display: NetworkDisplaySettings = .init()) {
+        minimumVisibleWait = display.minimumWait
+        timeline = enabled ? timing : nil
         laneName = name
-        let reading = enabled ? timing?.result : nil
+        let reading = timeline?.result
         result.stringValue = reading?.text ?? "—"
-        result.textColor = switch reading {
-        case .success(let elapsed): elapsed > 0.8 ? HoverPalette.warning : .labelColor
-        case .timedOut, .wrongStatus, .failed, .dnsFailed, .connectionRefused, .connectionFailed: HoverPalette.warning
-        case .checking, .waiting, nil: .labelColor
-        }
+        result.textColor = display.resultColor(reading)
         result.toolTip = reading?.spoken
         setAccessibilityLabel(name)
         needsDisplay = true
@@ -51,19 +48,19 @@ final class ProbeTimingView: NSView {
 
     func liveWaitDetail(at now: TimeInterval) -> String? {
         guard let timeline else { return nil }
-        let waits = timeline.waits(at: now, minimumAge: Self.minimumVisibleWait)
+        let waits = timeline.waits(at: now, minimumAge: minimumVisibleWait)
         return waits.isEmpty ? nil : ([laneName] + waits).joined(separator: "　·　")
     }
 
     override func accessibilityValue() -> Any? {
-        let detail = timeline?.detail(at: ProcessInfo.processInfo.systemUptime, minimumAge: Self.minimumVisibleWait)
+        let detail = timeline?.detail(at: ProcessInfo.processInfo.systemUptime, minimumAge: minimumVisibleWait)
         return [result.stringValue, detail].compactMap { $0 }.joined(separator: "，")
     }
 
     @objc func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
                     userData: UnsafeMutableRawPointer?) -> String {
         guard let timeline else { return "" }
-        return laneName + "\n" + timeline.detail(at: ProcessInfo.processInfo.systemUptime, minimumAge: Self.minimumVisibleWait)
+        return laneName + "\n" + timeline.detail(at: ProcessInfo.processInfo.systemUptime, minimumAge: minimumVisibleWait)
     }
 
     private func drawText(_ text: String, in rect: NSRect, alignment: NSTextAlignment = .left, compactIfNeeded: Bool = false) {
@@ -121,7 +118,7 @@ final class ProbeTimingView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let timeline else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        let starts = timeline.visibleStarts(at: now, minimumAge: Self.minimumVisibleWait)
+        let starts = timeline.visibleStarts(at: now, minimumAge: minimumVisibleWait)
         if !starts.isEmpty {
             let track = NSRect(x: Self.waitRect.minX + 3, y: Self.waitRect.midY - 2.5, width: 55, height: 5)
             let cutoff = Double(timeline.settings.cutoff), warning = Double(timeline.settings.warning)
