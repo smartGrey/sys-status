@@ -121,7 +121,7 @@ final class SystemStatusController: NSObject, ObservableObject {
     }
     private func powerModeChanged() {
         guard let demand, demand.needsBattery else { return }
-        if demand.batteryInStatusBar { powerPreferencesRevision &+= 1 }
+        if demand.needsPowerMode { powerPreferencesRevision &+= 1 }
         sample(powerChanged: true)
     }
 
@@ -136,14 +136,14 @@ final class SystemStatusController: NSObject, ObservableObject {
     }
 
     private func observeChanges(for next: ResourceDemand?) {
-        if (demand?.batteryInStatusBar == true) != (next?.batteryInStatusBar == true) {
-            if next?.batteryInStatusBar == true {
+        if (demand?.needsPowerMode == true) != (next?.needsPowerMode == true) {
+            if next?.needsPowerMode == true {
                 // The preference event also covers Automatic ↔ High, where the public
                 // low-power flag does not change. Read the live profile after this event.
                 var token: Int32 = 0
                 if notify_register_dispatch("com.apple.system.powermanagement.prefschange", &token, .main, { [weak self] _ in
                     MainActor.assumeIsolated {
-                        if self?.demand?.batteryInStatusBar == true { self?.powerModeChanged() }
+                        if self?.demand?.needsPowerMode == true { self?.powerModeChanged() }
                     }
                 }) == NOTIFY_STATUS_OK { powerPreferencesToken = token }
             } else { stopObservingPowerPreferences() }

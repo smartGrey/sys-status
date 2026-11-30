@@ -1,8 +1,10 @@
 import SwiftUI
 
 enum SystemPanelLayout {
-    static let defaultWidth: CGFloat = 580
-    static let gridBreakpoint: CGFloat = 532
+    static let minimumCardWidth: CGFloat = 312
+    static let minimumWidth = minimumCardWidth + 2 * sideInset
+    static let defaultWidth = minimumWidth + gap + minimumCardWidth
+    static let detailFont = Font.system(size: 10)
     static let cellHeight: CGFloat = 110
     static let gap: CGFloat = 10
     static let sideInset: CGFloat = 12
@@ -11,12 +13,44 @@ enum SystemPanelLayout {
     static let resetButtonHeight: CGFloat = 20
     static var editingFooterHeight: CGFloat { resetSpacing + resetButtonHeight }
 
-    static func columns(for width: CGFloat) -> Int { width >= gridBreakpoint ? 2 : 1 }
+    static func columns(for width: CGFloat) -> Int { width >= defaultWidth ? 2 : 1 }
 
     static func heightToFit(width: CGFloat) -> CGFloat {
         let grid = BoardGeometry(counts: [ResourceModule.allCases.count], width: width - 2 * sideInset,
                                  columns: columns(for: width), cellHeight: cellHeight, gap: gap, header: 0)
         return PanelChrome.headerHeight + grid.height + bottomInset
+    }
+}
+
+struct BatteryCardStatus: View {
+    let battery: BatteryReading?
+    let hasBattery: Bool?
+
+    var modeText: String? {
+        guard hasBattery != false, let mode = battery?.powerMode else { return nil }
+        return mode.title + "模式"
+    }
+
+    var supplyText: String {
+        if hasBattery == false { return "无内置电池" }
+        return battery?.source ?? "—"
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let modeText {
+                Text(modeText)
+                Rectangle()
+                    .fill(.secondary.opacity(0.35))
+                    .frame(width: 1, height: 9)
+                    .accessibilityHidden(true)
+            }
+            Text(supplyText)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -56,14 +90,15 @@ struct SystemStatusView: View {
     }
 
     private func tile(_ module: ResourceModule) -> some View {
-        VStack(alignment: .leading, spacing: [.temperature, .battery].contains(module) ? 5 : module == .compute ? 10 : 13) {
+        let hasGauge = [.battery, .memory, .disk].contains(module)
+        let spacing: CGFloat = hasGauge ? 9 : module == .temperature ? 5 : module == .compute ? 10 : 13
+        return VStack(alignment: .leading, spacing: spacing) {
             HStack {
                 Text(module.title).font(.system(size: 13, weight: .semibold))
                 if module == .battery && !model.editing { BatteryInfoButton(model: model) }
                 Spacer()
                 if module == .battery && !model.editing {
-                    Text(model.reading.battery?.source ?? (model.reading.hasBattery == false ? "无内置电池" : "—"))
-                        .font(.caption).foregroundStyle(.secondary)
+                    BatteryCardStatus(battery: model.reading.battery, hasBattery: model.reading.hasBattery)
                 }
                 if module == .temperature, !model.editing, let state = model.thermalState {
                     HStack(spacing: 4) {
@@ -81,7 +116,9 @@ struct SystemStatusView: View {
                         Image(systemName: model.settings.hidden.contains(module) ? "eye.slash" : "eye")
                     }.reorderControl().accessibilityLabel((model.settings.hidden.contains(module) ? "显示" : "隐藏") + module.title)
                 }
-            }.buttonStyle(.borderless)
+            }
+            .buttonStyle(.borderless)
+            .frame(height: hasGauge ? 20 : nil, alignment: .top)
             Group {
                 switch module {
                 case .battery: battery
@@ -102,47 +139,46 @@ struct SystemStatusView: View {
 
     private var battery: some View {
         let b = model.reading.battery
-        return VStack(alignment: .leading, spacing: 6) {
+        let tint = SystemStatusFace.batteryTint(b?.percent ?? 0, dark: colorScheme == .dark)
+        return gaugeBody(b?.percent.map { Double($0) / 100 }, color: Color(nsColor: tint)) {
             HStack(alignment: .firstTextBaseline) {
                 number(b?.percent.map { "\($0)%" } ?? "—")
                 Spacer()
                 if let b, !b.connected || b.isActivelyCharging {
                     Text(b.isActivelyCharging && b.minutes == nil ? "充满时间暂不可用"
                          : (b.isActivelyCharging ? "距充满 " : "可用 ") + b.timeLabel)
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            gauge(b?.percent.map { Double($0) / 100 },
-                  color: Color(nsColor: SystemStatusFace.batteryTint(b?.percent ?? 0, dark: colorScheme == .dark)))
-            HStack(spacing: 8) {
-                if let watts = b?.adapterWatts { Text("适配器 \(watts) W") }
-                Spacer(minLength: 0)
-                if let w = b?.watts {
-                    Text(String(format: w < 0 ? "放电 %.1f W" : w > 0 ? "充电 %.1f W" : "%.1f W", abs(w)))
-                }
-            }.font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        } detail: {
+            if model.reading.hasBattery != false {
+                BatteryPowerLine(reading: b ?? BatteryReading())
+                    .equatable()
+            }
         }
     }
 
     private var memory: some View {
         let m = model.reading.memory
-        return VStack(alignment: .leading, spacing: 6) {
+        let ratio = m.flatMap { $0.total > 0 ? Double($0.used) / Double($0.total) : nil }
+        return gaugeBody(ratio, color: m?.pressure == 4 ? .red : m?.pressure == 2 ? .orange : .teal) {
             number(m.map { String(format: "%.1f / %.0f GB", Double($0.used)/1_073_741_824, Double($0.total)/1_073_741_824) } ?? "—")
-            gauge(m.flatMap { $0.total > 0 ? Double($0.used)/Double($0.total) : nil }, color: m?.pressure == 4 ? .red : m?.pressure == 2 ? .orange : .teal)
+        } detail: {
             HStack {
                 Text("压力 " + (m?.pressureText ?? "—"))
                 Spacer()
                 Text("交换 " + (m?.swap.map(Self.swapText) ?? "—"))
-            }.font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }.font(SystemPanelLayout.detailFont).foregroundStyle(.secondary).monospacedDigit()
         }
     }
     private var disk: some View {
         let d = model.reading.disk
-        return VStack(alignment: .leading, spacing: 6) {
+        let ratio = d.flatMap { $0.total > 0 ? 1 - Double($0.available) / Double($0.total) : nil }
+        return gaugeBody(ratio, color: .secondary) {
             number(d.map { String(format: "%.1f GB 可用", Double($0.available)/1e9) } ?? "—")
-            gauge(d.flatMap { $0.total > 0 ? 1 - Double($0.available)/Double($0.total) : nil }, color: .secondary)
+        } detail: {
             Text(d.map { String(format: "总容量 %.1f GB", Double($0.total)/1e9) } ?? "总容量 —")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(SystemPanelLayout.detailFont).foregroundStyle(.secondary)
         }
     }
     private var temperature: some View {
@@ -158,8 +194,8 @@ struct SystemStatusView: View {
                 }
             }
             if let fans = ThermalPalette.fanLabel(model.reading.fans) {
-                Label(fans, systemImage: "fan").font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.82).monospacedDigit()
+                Label(fans, systemImage: "fan").font(SystemPanelLayout.detailFont).foregroundStyle(.secondary)
+                    .lineLimit(1).monospacedDigit()
             }
         }
     }
@@ -181,6 +217,17 @@ struct SystemStatusView: View {
     private func number(_ text: String) -> some View {
         Text(text).font(.system(size: 19, weight: .medium)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.82)
     }
+
+    private func gaugeBody<Reading: View, Detail: View>(_ ratio: Double?, color: Color,
+                                                        @ViewBuilder reading: () -> Reading,
+                                                        @ViewBuilder detail: () -> Detail) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            reading().frame(height: 23)
+            gauge(ratio, color: color)
+            detail()
+        }
+    }
+
     private func gauge(_ ratio: Double?, color: Color) -> some View {
         GeometryReader { proxy in
             ZStack(alignment: .leading) {

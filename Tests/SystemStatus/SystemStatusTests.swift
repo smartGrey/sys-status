@@ -262,10 +262,12 @@ final class SystemStatusTests: XCTestCase {
         controller.editing = true
         controller.restoreLayout()
         XCTAssertTrue(controller.settings.hidden.isEmpty)
-        XCTAssertEqual(controller.settings.width, 580)
-        XCTAssertEqual(controller.settings.height, SystemPanelLayout.heightToFit(width: 532))
+        XCTAssertEqual(SystemStatusSettings.minimum.width, 336)
+        XCTAssertEqual(controller.settings.width, 658)
+        XCTAssertEqual(SystemPanelLayout.columns(for: 580), 1)
+        XCTAssertEqual(controller.settings.height, SystemPanelLayout.heightToFit(width: 658))
         XCTAssertEqual(controller.settings.height, 40 + 3 * 110 + 2 * 10 + 8)
-        XCTAssertEqual(SystemPanelLayout.heightToFit(width: 531), 40 + 6 * 110 + 5 * 10 + 8)
+        XCTAssertEqual(SystemPanelLayout.heightToFit(width: 657), 40 + 6 * 110 + 5 * 10 + 8)
     }
 
     func testResetFitsCardsAfterEditingAndReopening() throws {

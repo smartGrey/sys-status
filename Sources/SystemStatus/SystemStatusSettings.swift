@@ -7,7 +7,7 @@ enum ResourceModule: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .battery: "电池"
         case .memory: "内存"
-        case .disk: "启动盘"
+        case .disk: "硬盘"
         case .temperature: "温度"
         case .compute: "算力"
         case .audio: "音频设备"
@@ -22,7 +22,7 @@ enum StatusMetric: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .cpu: "CPU 占用率"
         case .memory: "内存用量"
-        case .disk: "启动盘可用空间"
+        case .disk: "硬盘可用空间"
         case .cpuTemperature: "CPU 温度"
         case .gpuTemperature: "GPU 温度"
         case .batteryTemperature: "电池温度"
@@ -87,7 +87,7 @@ struct SystemStatusSettings: Codable, Equatable {
     var hidden: Set<ResourceModule> = []
     var width: Double = SystemPanelLayout.defaultWidth
     var height: Double = SystemPanelLayout.heightToFit(width: SystemPanelLayout.defaultWidth)
-    static let minimum = CGSize(width: 292, height: 190)
+    static let minimum = CGSize(width: SystemPanelLayout.minimumWidth, height: 190)
 
     init() {}
 
@@ -140,6 +140,14 @@ enum BatteryPowerMode: Int, Sendable {
     case low = 1
     case high = 2
 
+    var title: String {
+        switch self {
+        case .automatic: "自动"
+        case .low: "低电量"
+        case .high: "高电量"
+        }
+    }
+
     static func fromLiveSettings(_ output: String) -> Self? {
         for line in output.split(whereSeparator: \.isNewline) {
             let fields = line.split(whereSeparator: \.isWhitespace)
@@ -151,6 +159,25 @@ enum BatteryPowerMode: Int, Sendable {
     }
 }
 
+struct BatteryPowerTelemetry: Equatable, Sendable {
+    let input: Double?
+    let system: Double?
+    let battery: Double?
+
+    init(_ fields: [String: Any] = [:]) {
+        input = Self.fromMilliunits(fields["SystemPowerIn"], within: 0...500_000)
+        system = Self.fromMilliunits(fields["SystemLoad"], within: 0...500_000)
+        battery = Self.fromMilliunits(fields["BatteryPower"], within: -500_000...500_000)
+    }
+
+    static func fromMilliunits(_ raw: Any?, within range: ClosedRange<Int64>) -> Double? {
+        guard let value = raw as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
+              value.doubleValue.isFinite, range.contains(value.int64Value) else { return nil }
+        // IORegistry can expose signed currents and powers as two's-complement UInt64s.
+        return Double(value.int64Value) / 1_000
+    }
+}
+
 struct BatteryReading: Equatable, Sendable {
     var percent: Int?
     var connected = false
@@ -159,13 +186,27 @@ struct BatteryReading: Equatable, Sendable {
     var minutes: Int?
     var watts: Double?
     var adapterWatts: Int?
-    var powerMode = BatteryPowerMode.automatic
+    var telemetry = BatteryPowerTelemetry()
+    var powerMode: BatteryPowerMode?
     var lowPower: Bool { powerMode == .low }
+    var batteryVolts: Double?
+    var batteryAmps: Double?
+    var inputVolts: Double?
+    var inputAmps: Double?
+    var externalConnected: Bool?
+    var designEnergyWh: Double?
     var currentCapacity: Int?
     var fullCapacity: Int?
     var designCapacity: Int?
     var cycles: Int?
     var health: Int?
+
+    var signedBatteryWatts: Double? { telemetry.battery ?? watts }
+
+    func estimatedEnergyWh(for capacity: Int?) -> Double? {
+        guard let capacity, capacity >= 0, let designCapacity, designCapacity > 0, let designEnergyWh else { return nil }
+        return designEnergyWh * Double(capacity) / Double(designCapacity)
+    }
     // The charger can report "charging" while the battery is supplementing a weak adapter.
     var isDischargingOnAdapter: Bool { connected && !full && (watts ?? 0) <= -0.5 }
     var isActivelyCharging: Bool { connected && charging && !full && !isDischargingOnAdapter }
@@ -237,6 +278,7 @@ struct ResourceDemand: Equatable, Sendable {
     var batteryInStatusBar: Bool
     var needsBattery: Bool
     var batteryDetail: Bool
+    var needsPowerMode: Bool { batteryInStatusBar || batteryPanel }
     var batteryPanel: Bool
     var thermalPanel: Bool
     var audioPanel: Bool

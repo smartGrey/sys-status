@@ -64,7 +64,7 @@ final class StopwatchPanelRow: StopwatchFlippedView, NSTextFieldDelegate {
 
     private static let nameFont = NSFont.systemFont(ofSize: 15, weight: .semibold)
     private static let clockFont = NSFont.monospacedDigitSystemFont(ofSize: 26, weight: .medium)
-    private static let secondsFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+    private static let minutesFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
     private let nameLabel = NSTextField(labelWithString: "")
     private let nameEditor = NSTextField()
     private let full = NSTextField(labelWithString: "")
@@ -97,7 +97,7 @@ final class StopwatchPanelRow: StopwatchFlippedView, NSTextFieldDelegate {
         full.font = Self.clockFont
         full.alignment = .right
         full.lineBreakMode = .byClipping
-        total.font = Self.secondsFont
+        total.font = Self.minutesFont
         total.textColor = .secondaryLabelColor
         total.alignment = .right
 
@@ -135,7 +135,7 @@ final class StopwatchPanelRow: StopwatchFlippedView, NSTextFieldDelegate {
         static let playWidth: CGFloat = 43, actionWidth: CGFloat = 34
         let name: CGFloat
         let clock: CGFloat
-        let seconds: CGFloat
+        let minutes: CGFloat
 
         init(_ readings: [StopwatchReading]) {
             func fieldWidth(_ text: String, font: NSFont) -> CGFloat {
@@ -145,11 +145,11 @@ final class StopwatchPanelRow: StopwatchFlippedView, NSTextFieldDelegate {
             name = readings.reduce(nameReserve) { max($0, fieldWidth($1.name, font: nameFont)) }
             let longest = StopwatchTime(seconds: readings.map(\.seconds).max() ?? 0)
             clock = fieldWidth(longest.full, font: clockFont)
-            seconds = max(fieldWidth("999999s", font: secondsFont), fieldWidth(longest.total, font: secondsFont))
+            minutes = max(fieldWidth("9999m", font: minutesFont), fieldWidth(longest.totalMinutes, font: minutesFont))
         }
 
         var minimumWidth: CGFloat {
-            Self.leading + name + clock + seconds + 3 * Self.gap
+            Self.leading + name + clock + minutes + 3 * Self.gap
                 + Self.playWidth + 2 * (Self.actionWidth + Self.buttonGap) + Self.trailing
         }
     }
@@ -177,7 +177,7 @@ final class StopwatchPanelRow: StopwatchFlippedView, NSTextFieldDelegate {
             if playback.toolTip != label { setIcon(playback, symbol: "play.fill", label: label) }
         }
         if full.stringValue != reading.time.full { full.stringValue = reading.time.full }
-        if total.stringValue != reading.time.total { total.stringValue = reading.time.total }
+        if total.stringValue != reading.time.totalMinutes { total.stringValue = reading.time.totalMinutes }
         reset.isEnabled = reading.canReset
         remove.isEnabled = canDelete
     }
@@ -187,7 +187,7 @@ final class StopwatchPanelRow: StopwatchFlippedView, NSTextFieldDelegate {
         remove.frame = NSRect(x: bounds.width - Columns.trailing - action, y: 16, width: action, height: 31)
         reset.frame = NSRect(x: remove.frame.minX - Columns.buttonGap - action, y: 16, width: action, height: 31)
         playback.frame = NSRect(x: reset.frame.minX - Columns.buttonGap - play, y: 15, width: play, height: 33)
-        total.frame = NSRect(x: playback.frame.minX - Columns.gap - columns.seconds, y: 24, width: columns.seconds, height: 18)
+        total.frame = NSRect(x: playback.frame.minX - Columns.gap - columns.minutes, y: 24, width: columns.minutes, height: 18)
         full.frame = NSRect(x: total.frame.minX - Columns.gap - columns.clock, y: 14, width: columns.clock, height: 35)
         let nameWidth = max(0, full.frame.minX - Columns.gap - Columns.leading)
         nameLabel.frame = NSRect(x: Columns.leading, y: 21, width: nameWidth, height: 23)

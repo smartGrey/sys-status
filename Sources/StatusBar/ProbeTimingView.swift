@@ -8,6 +8,7 @@ final class ProbeTimingView: NSView {
     private static let columnGap: CGFloat = 8
     static let resultRect = NSRect(x: 0, y: 0, width: 90, height: 34)
     static let waitRect = NSRect(x: resultRect.maxX + columnGap, y: 0, width: 86, height: resultRect.height)
+    static let waitTrack = NSRect(x: waitRect.minX + 3, y: waitRect.midY - 2.5, width: 55, height: 5)
     static let nextRect = NSRect(x: waitRect.maxX + columnGap, y: 0, width: 65, height: resultRect.height)
     static let width = nextRect.maxX
     private static let ringRect = NSRect(x: nextRect.minX + 9, y: nextRect.midY - 8, width: 16, height: 16)
@@ -120,7 +121,7 @@ final class ProbeTimingView: NSView {
         let now = ProcessInfo.processInfo.systemUptime
         let starts = timeline.visibleStarts(at: now, minimumAge: minimumVisibleWait)
         if !starts.isEmpty {
-            let track = NSRect(x: Self.waitRect.minX + 3, y: Self.waitRect.midY - 2.5, width: 55, height: 5)
+            let track = Self.waitTrack
             let cutoff = Double(timeline.settings.cutoff), warning = Double(timeline.settings.warning)
             fill(track, color: .quaternaryLabelColor)
             for start in starts {

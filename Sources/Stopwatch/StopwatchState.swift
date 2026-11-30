@@ -83,10 +83,13 @@ struct StopwatchTime {
         "\(Self.pair(seconds / 3600)):\(Self.pair(seconds / 60 % 60)):\(Self.pair(seconds % 60))"
     }
 
-    var total: String { "\(seconds)s" }
+    var totalMinutes: String {
+        let minutes = seconds / 60 + (seconds % 60 >= 30 ? 1 : 0)
+        return "\(minutes)m"
+    }
 
     var compact: String {
-        if seconds < 60 { return total }
+        if seconds < 60 { return "\(seconds)s" }
         if seconds < 3600 { return "\(seconds / 60)m\(Self.pair(seconds % 60))s" }
         return "\(seconds / 3600)h\(Self.pair(seconds / 60 % 60))m"
     }

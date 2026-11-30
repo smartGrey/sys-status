@@ -99,7 +99,10 @@ final class StopwatchStateTests: XCTestCase {
             let time = StopwatchTime(seconds: seconds)
             XCTAssertEqual(time.compact, compact)
             XCTAssertEqual(time.full, full)
-            XCTAssertEqual(time.total, "\(seconds)s")
+        }
+        for (seconds, minutes) in [(0, "0m"), (29, "0m"), (30, "1m"), (89, "1m"),
+                                   (90, "2m"), (3599, "60m"), (3630, "61m"), (360061, "6001m")] {
+            XCTAssertEqual(StopwatchTime(seconds: seconds).totalMinutes, minutes)
         }
         var state = StopwatchState()
         let first = state.settings.focus

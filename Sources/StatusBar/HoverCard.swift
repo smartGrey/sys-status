@@ -317,12 +317,11 @@ final class HoverCard: NSBox {
         }
         for (lane, x) in [(ProbeLane.daily, HoverColumns.daily), (.fresh, HoverColumns.fresh)] {
             header(lane.title, x: x, y: 0, width: ProbeTimingView.width, group: true)
-            for (title, column) in [("最近结果", ProbeTimingView.resultRect), ("当前等待", ProbeTimingView.waitRect)] {
-                header(title, x: x + column.minX, y: 25, width: column.width)
+            for (title, column, center) in [("最近结果", ProbeTimingView.resultRect, ProbeTimingView.resultRect.midX),
+                                            ("当前等待", ProbeTimingView.waitRect, ProbeTimingView.waitTrack.midX),
+                                            ("下次发起", ProbeTimingView.nextRect, ProbeTimingView.nextContentRect.midX)] {
+                header(title, x: x + center - column.width / 2, y: 25, width: column.width)
             }
-            let headerWidth = ProbeTimingView.nextRect.width
-            let headerX = x + ProbeTimingView.nextContentRect.midX - headerWidth / 2
-            header("下次发起", x: headerX, y: 25, width: headerWidth)
         }
     }
 

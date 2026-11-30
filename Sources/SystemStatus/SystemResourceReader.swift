@@ -17,6 +17,8 @@ actor SystemResourceReader {
     private var gpu: io_service_t = 0
     private let thermal = ThermalReader()
     private var health: Int?
+    // Apple rates the 16-inch 2021 MacBook Pro battery at 99.6 Wh.
+    private static let designEnergyWh: Double? = systemString("hw.model") == "MacBookPro18,2" ? 99.6 : nil
     private let host = mach_host_self()
     deinit {
         if gpu != 0 { IOObjectRelease(gpu) }
@@ -35,7 +37,7 @@ actor SystemResourceReader {
 
         if demand.needsBattery, due("battery", every: demand.batteryPanel || reading.battery?.charging == true ? 3 : .infinity,
                force: old?.needsBattery != true || powerChanged || old?.batteryPanel != demand.batteryPanel || old?.batteryDetail != demand.batteryDetail) {
-            let refreshMode = old?.batteryInStatusBar != true || lastPowerPreferencesRevision != powerPreferencesRevision
+            let refreshMode = old?.needsPowerMode != true || lastPowerPreferencesRevision != powerPreferencesRevision
             readBattery(demand, refreshPowerMode: refreshMode)
             lastPowerPreferencesRevision = powerPreferencesRevision
         } else if !demand.needsBattery {
@@ -124,12 +126,12 @@ actor SystemResourceReader {
         battery.connected = data["Power Source State"] as? String == "AC Power"
         if ProcessInfo.processInfo.isLowPowerModeEnabled {
             battery.powerMode = .low
-        } else if demand.batteryInStatusBar {
+        } else if demand.needsPowerMode {
             let previous = reading.battery
             if refreshPowerMode || previous?.connected != battery.connected || previous?.lowPower == true {
-                battery.powerMode = Self.readLivePowerMode() == .high ? .high : .automatic
+                battery.powerMode = Self.readLivePowerMode()
             } else {
-                battery.powerMode = previous?.powerMode ?? .automatic
+                battery.powerMode = previous?.powerMode
             }
         }
         if demand.batteryPanel, battery.connected,
@@ -150,13 +152,28 @@ actor SystemResourceReader {
                     IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
                 }
                 let raw = property("BatteryData") as? [String: Any]
-                if let mw = raw?["BatteryPower"] as? NSNumber {
-                    battery.watts = Double(mw.int64Value) / 1000
-                } else if let mv = property("Voltage") as? NSNumber, let ma = property("InstantAmperage") as? NSNumber {
-                    battery.watts = Double(mv.int64Value) * Double(ma.int64Value) / 1_000_000
+                battery.watts = BatteryPowerTelemetry.fromMilliunits(raw?["BatteryPower"], within: -500_000...500_000)
+                if demand.batteryDetail || battery.watts == nil {
+                    let volts = BatteryPowerTelemetry.fromMilliunits(property("Voltage"), within: 1...50_000)
+                    let amps = BatteryPowerTelemetry.fromMilliunits(property("InstantAmperage"), within: -50_000...50_000)
+                    if battery.watts == nil, let volts, let amps, abs(volts * amps) <= 500 {
+                        battery.watts = volts * amps
+                    }
+                    if demand.batteryDetail {
+                        battery.batteryVolts = volts
+                        battery.batteryAmps = amps
+                    }
                 }
-                if let w = battery.watts, !w.isFinite || abs(w) > 500 { battery.watts = nil }
+                if demand.batteryPanel, let fields = property("PowerTelemetryData") as? [String: Any] {
+                    battery.telemetry = BatteryPowerTelemetry(fields)
+                    if demand.batteryDetail {
+                        battery.inputVolts = BatteryPowerTelemetry.fromMilliunits(fields["SystemVoltageIn"], within: 0...50_000)
+                        battery.inputAmps = BatteryPowerTelemetry.fromMilliunits(fields["SystemCurrentIn"], within: 0...50_000)
+                    }
+                }
                 if demand.batteryDetail {
+                    battery.externalConnected = property("ExternalConnected") as? Bool
+                    battery.designEnergyWh = Self.designEnergyWh
                     battery.currentCapacity = (raw?["AppleRawCurrentCapacity"] ?? property("AppleRawCurrentCapacity")) as? Int
                     battery.fullCapacity = (raw?["FullChargeCapacity"] ?? property("AppleRawMaxCapacity")) as? Int
                     battery.designCapacity = (raw?["DesignCapacity"] ?? property("DesignCapacity")) as? Int

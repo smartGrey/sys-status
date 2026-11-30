@@ -42,12 +42,12 @@ struct ComputeCard: View {
                 Text(title)
                 Spacer(minLength: 0)
                 Text(percent(value)).monospacedDigit()
-            }.font(.system(size: 10, weight: .semibold))
+            }.font(.system(size: 10, weight: .semibold)).minimumScaleFactor(0.72)
             plot().frame(height: 29).background(.quaternary.opacity(0.5))
                 .clipShape(RoundedRectangle(cornerRadius: 2))
-            Text(caption).font(.system(size: 9)).foregroundStyle(.secondary)
+            Text(caption).font(SystemPanelLayout.detailFont).foregroundStyle(.secondary)
         }
-        .lineLimit(1).minimumScaleFactor(0.72)
+        .lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
@@ -64,8 +64,8 @@ struct ComputeCard: View {
     private func percent(_ value: Double?) -> String { value.map { "\(Int($0.rounded()))%" } ?? "—" }
     private func color(for kind: CoreLoad.Kind) -> Color {
         switch kind {
-        case .efficiency: tint(0x309273, 0x84C9A7)
-        case .performance: tint(0x247388, 0x7AC7D9)
+        case .efficiency: tint(0x129F59, 0x51D687)
+        case .performance: tint(0x2285D1, 0x57B9F5)
         case .unknown: .secondary
         }
     }

@@ -17,8 +17,8 @@ struct SystemStatusFace: Equatable {
         let plugged: Bool
         let powerMode: BatteryPowerMode
 
-        var powerText: String? {
-            watts.map { ($0 < 0 ? "−" : "") + String(abs($0)) + "W" }
+        var powerNumber: String? {
+            watts.map { ($0 < 0 ? "−" : "") + String(abs($0)) }
         }
     }
     private enum Content: Equatable {
@@ -37,6 +37,8 @@ struct SystemStatusFace: Equatable {
     private static let labelFont = NSFont.systemFont(ofSize: 10, weight: .medium)
     private static let valueFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
     private static let batteryInset: CGFloat = 5
+    private static let wattUnitScale: CGFloat = 0.92
+    private static let wattUnitWidth = batteryAdvance("W") * wattUnitScale
     private static let dotSpace: CGFloat = 6
     private static let labelGap: CGFloat = 1.5
     private static let metricGap: CGFloat = 4
@@ -56,7 +58,7 @@ struct SystemStatusFace: Equatable {
                 let plugged = battery?.connected == true && watts == nil
                 let badge = BatteryBadge(percent: battery?.percent, number: number, desktop: desktop,
                                          watts: watts, plugged: plugged, powerMode: battery?.powerMode ?? .automatic)
-                let extra = badge.powerText.map { Self.dotSpace + Self.measure($0, Self.batteryFont) } ?? (plugged ? 11 : 0)
+                let extra = badge.powerNumber.map { Self.dotSpace + ceil(Self.batteryAdvance($0) + Self.wattUnitWidth) } ?? (plugged ? 11 : 0)
                 itemWidth = desktop ? 18 : 2 * Self.batteryInset + Self.measure(number, Self.batteryFont) + extra
                 content = .battery(badge)
             case .metric(let metric):
@@ -80,6 +82,10 @@ struct SystemStatusFace: Equatable {
     }
     private static func measure(_ text: String, _ font: NSFont) -> CGFloat {
         ceil((text as NSString).size(withAttributes: [.font: font]).width)
+    }
+    private static func batteryAdvance(_ text: String) -> CGFloat {
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: batteryFont]))
+        return CTLineGetTypographicBounds(line, nil, nil, nil)
     }
     var spoken: String {
         slots.map { slot in
@@ -133,7 +139,7 @@ struct SystemStatusFace: Equatable {
     }
 
     private static func drawBatteryText(_ value: String, atX x: CGFloat, midY: CGFloat,
-                                        ink: NSColor, edge: NSColor, in context: CGContext) {
+                                        ink: NSColor, edge: NSColor, in context: CGContext, horizontalScale: CGFloat = 1) {
         let font = batteryFont
         let height = (value as NSString).size(withAttributes: [.font: font]).height
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: [
@@ -142,7 +148,7 @@ struct SystemStatusFace: Equatable {
         let baseline = CGPoint(x: x, y: midY + height / 2 - batteryBaselineOffset)
         context.saveGState()
         defer { context.restoreGState() }
-        context.textMatrix = .identity
+        context.textMatrix = CGAffineTransform(scaleX: horizontalScale, y: 1)
         // Paint the rounded outline first so the solid fill retains the original weight.
         context.setLineJoin(.round)
         context.setLineWidth(1.9)
@@ -210,14 +216,17 @@ struct SystemStatusFace: Equatable {
                     Self.drawBatteryText(badge.number, atX: start, midY: bounds.midY,
                                          ink: ink, edge: edge, in: context)
                     let end = start + Self.measure(badge.number, Self.batteryFont)
-                    if let watts = badge.powerText {
+                    if let powerNumber = badge.powerNumber {
                         let dot = NSRect(x: end + 2, y: 9, width: 2, height: 2)
                         edge.setFill()
                         NSBezierPath(ovalIn: dot.insetBy(dx: -0.9, dy: -0.9)).fill()
                         ink.setFill()
                         NSBezierPath(ovalIn: dot).fill()
-                        Self.drawBatteryText(watts, atX: end + Self.dotSpace, midY: bounds.midY,
+                        let powerX = end + Self.dotSpace
+                        Self.drawBatteryText(powerNumber, atX: powerX, midY: bounds.midY,
                                              ink: ink, edge: edge, in: context)
+                        Self.drawBatteryText("W", atX: powerX + Self.batteryAdvance(powerNumber), midY: bounds.midY,
+                                             ink: ink, edge: edge, in: context, horizontalScale: Self.wattUnitScale)
                     } else if badge.plugged {
                         Self.drawPlug(in: NSRect(x: end + 2, y: 4.5, width: 9, height: 11),
                                       ink: ink, edge: edge)

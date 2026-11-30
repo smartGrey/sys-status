@@ -172,13 +172,18 @@ final class StatusPresentationTests: XCTestCase {
         }
         XCTAssertTrue(fields().contains { $0.stringValue == "网络状况" })
         XCTAssertFalse(fields().contains { $0.stringValue == state.title })
-        XCTAssertEqual(fields().filter { $0.stringValue == "当前等待" }.count, 2)
+        let waitHeadings = fields().filter { $0.stringValue == "当前等待" }.sorted { $0.frame.minX < $1.frame.minX }
+        XCTAssertEqual(waitHeadings.count, 2)
         let countdownHeadings = fields().filter { $0.stringValue == "下次发起" }.sorted { $0.frame.minX < $1.frame.minX }
         let timingViews = descendants(card).compactMap { $0 as? ProbeTimingView }.sorted { $0.frame.minX < $1.frame.minX }
         XCTAssertEqual(countdownHeadings.count, 2)
         XCTAssertEqual(timingViews.count, 2)
         for (heading, timing) in zip(countdownHeadings, timingViews) {
             XCTAssertEqual(heading.frame.midX, timing.frame.minX + ProbeTimingView.nextContentRect.midX)
+        }
+        for (heading, timing) in zip(waitHeadings, timingViews) {
+            XCTAssertEqual(heading.frame.midX, timing.frame.minX + ProbeTimingView.waitTrack.midX)
+            XCTAssertGreaterThanOrEqual(heading.frame.width, heading.intrinsicContentSize.width)
         }
         XCTAssertNotNil(view(card) { (button: NSButton) in button.accessibilityLabel() == row.spoken + "，快捷配置" })
         XCTAssertEqual(size.width, 886)
