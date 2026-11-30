@@ -12,6 +12,10 @@
 		<data>
 		V0TEcNVQSt2gdH1JDX4mPQvYbxg=
 		</data>
+		<key>Resources/RNNoise-LICENSE.txt</key>
+		<data>
+		OSJQjEv9yGJ5vFxTB7C9PhCB+TQ=
+		</data>
 	</dict>
 	<key>files2</key>
 	<dict>
@@ -43,6 +47,13 @@
 			<key>hash2</key>
 			<data>
 			9AI+cGX2zvF0RTcgPamfbauFsqPSBOjzRCE6Qadx7Sc=
+			</data>
+		</dict>
+		<key>Resources/RNNoise-LICENSE.txt</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			rfaOkT18Ehv4R7XimhiLmraIWPRyC7PYmiSpfxUPBA8=
 			</data>
 		</dict>
 	</dict>

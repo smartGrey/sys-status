@@ -19,6 +19,20 @@ struct HearingPreferences: Codable, Equatable, Sendable {
     var gainDB: Double = 6
     var holdSeconds: Double = 1
     var allowed: [AllowedDevice] = []
+    var inputAssistance = false
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try values.decode(Bool.self, forKey: .enabled)
+        thresholdDB = try values.decode(Double.self, forKey: .thresholdDB)
+        noiseReductionDB = try values.decode(Double.self, forKey: .noiseReductionDB)
+        gainDB = try values.decode(Double.self, forKey: .gainDB)
+        holdSeconds = try values.decode(Double.self, forKey: .holdSeconds)
+        allowed = try values.decode([AllowedDevice].self, forKey: .allowed)
+        inputAssistance = try values.decodeIfPresent(Bool.self, forKey: .inputAssistance) ?? false
+    }
 
     mutating func normalize() {
         thresholdDB = thresholdDB.isFinite ? min(30, max(3, thresholdDB)) : 9

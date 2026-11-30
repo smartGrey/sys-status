@@ -10,45 +10,26 @@ static_assert(std::atomic<float>::is_always_lock_free);
 static_assert(std::atomic<uint64_t>::is_always_lock_free);
 static_assert(std::atomic<double>::is_always_lock_free);
 
-struct GateParameters {
-    float thresholdDB = 9, gainDB = 6, holdSeconds = 1;
-};
-
-// The detector owns spectral analysis. This class only controls the audible
-// envelope and gain, so reduction strength cannot affect trigger decisions.
+// Sample-rate envelope and smoothed gain. Classification runs once per 10 ms.
 class Gate {
-    double rate_ = 48000;
-    uint64_t quietFrames_ = 0, holdFrames_ = 0;
-    bool open_ = false;
-    float envelope_ = 0, openDB_ = 9, closeDB_ = 6, gain_ = 1, targetGain_ = 1, gainAlpha_ = 0;
-    float attackStep_ = 0, releaseStep_ = 0;
+    float envelope_ = 0, attack_ = 0, release_ = 0;
+    float gain_ = 1, target_ = 1, gainAlpha_ = 1, levelDB_ = -60;
 public:
     void prepare(double rate) {
-        rate_ = rate; quietFrames_ = 0; open_ = false; envelope_ = 0;
-        attackStep_ = float(1 / (rate * .010));
-        releaseStep_ = float(1 / (rate * .150));
-        gain_ = 1; gainAlpha_ = float(1 - std::exp(-1 / (rate * .020)));
-        setParameters({});
+        envelope_ = 0; gain_ = target_ = 1; levelDB_ = -60;
+        attack_ = float(1 / (.010 * rate)); release_ = float(1 / (.100 * rate));
+        gainAlpha_ = float(1 - std::exp(-1 / (.020 * rate)));
     }
-    void setParameters(GateParameters p) noexcept {
-        openDB_ = std::clamp(p.thresholdDB, 3.f, 30.f);
-        closeDB_ = std::max(0.f, openDB_ - 3);
-        targetGain_ = std::pow(10.f, std::clamp(p.gainDB, -12.f, 36.f) / 20);
-        holdFrames_ = uint64_t(std::clamp(p.holdSeconds, .2f, 3.f) * rate_);
+    void updateGain(float requestedDB, float frameLevelDB) noexcept {
+        // Gentle 2:1 compression above -36 dBFS, with slower recovery.
+        levelDB_ += (frameLevelDB - levelDB_) * (frameLevelDB > levelDB_ ? .16625f : .03077f);
+        const float reduction = std::min(std::max(0.f, requestedDB), .5f * std::max(0.f, levelDB_ + 36));
+        target_ = std::pow(10.f, (requestedDB - reduction) / 20);
     }
-    float process(float x, float prominenceDB, bool ready = true) noexcept {
-        if (!std::isfinite(x)) x = 0;
-        if (!std::isfinite(prominenceDB)) prominenceDB = 0;
-        if (!ready) { open_=false; quietFrames_=0; envelope_=0; }
-        else if (prominenceDB >= openDB_) { open_ = true; quietFrames_ = 0; }
-        else if (open_) {
-            if (prominenceDB > closeDB_) quietFrames_ = 0;
-            else if (++quietFrames_ >= holdFrames_) open_ = false;
-        }
-        envelope_ = open_ ? std::min(1.f, envelope_ + attackStep_)
-                          : std::max(0.f, envelope_ - releaseStep_);
-        gain_ += gainAlpha_ * (targetGain_ - gain_);
-        return x * gain_ * envelope_;
+    float process(float x, bool passing) noexcept {
+        envelope_ = passing ? std::min(1.f, envelope_ + attack_) : std::max(0.f, envelope_ - release_);
+        gain_ += gainAlpha_ * (target_ - gain_);
+        return std::isfinite(x) ? x * gain_ * envelope_ : 0;
     }
     float envelope() const noexcept { return envelope_; }
 };

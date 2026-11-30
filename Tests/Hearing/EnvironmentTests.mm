@@ -1,3 +1,4 @@
+#include "SoundActivity.hpp"
 #import <XCTest/XCTest.h>
 #include "Environment.hpp"
 #include "DSP.hpp"
@@ -171,13 +172,39 @@ float background(int i, Noise& noise, double rate=48000) {
     XCTAssertGreaterThan(voicePeak,9); XCTAssertGreaterThan(reminderPeak,12);
     XCTAssertGreaterThan(std::abs(reminderNew/reminderOld),.9);
 }
-- (void)testLearningKeepsGateMutedAndZeroScoreClosesLowestThreshold {
-    hearing::Gate gate; gate.prepare(48000); gate.setParameters({3,0,.2});
-    for(int i=0;i<4800;++i) XCTAssertEqual(gate.process(.1,30,false),0);
-    for(int i=0;i<4800;++i) gate.process(.1,10);
-    XCTAssertEqual(gate.envelope(),1);
-    for(int i=0;i<48000;++i) gate.process(.1,0);
-    XCTAssertEqual(gate.envelope(),0);
+- (void)testNativeRateAudioSeparatesShortBeepRepeatedBeepAndLongTone {
+    for (int rate : {8000,44100,48000,96000}) {
+        hearing::EnvironmentProcessor environment;
+        hearing::SoundActivity activity;
+        XCTAssertTrue(environment.prepare(rate,true));
+        XCTAssertTrue(activity.prepare(rate));
+        Noise noise;
+        bool shortOpened = false, repeatedOpened = false, longOpened = false, impactOpened = false;
+        for (int i=0; i<8*rate; ++i) {
+            const double t = double(i)/rate;
+            float x = .001f*noise.next() + .002f*std::sin(2*M_PI*80*t);
+            if ((t>=3 && t<3.065) || (t>=4 && t<4.1) || (t>=4.28 && t<4.38) || (t>=5.5 && t<5.95))
+                x += .09f*std::sin(2*M_PI*1500*t);
+            if (t>=7 && t<7.003) x += .4f;
+            const float wet = environment.process(x);
+            activity.process(x,wet,environment.scoreDB(),environment.ready(),19,28,.2,nullptr,0);
+            if (activity.envelope() <= .5f) continue;
+            if (t>=3 && t<3.5) shortOpened = true;
+            if (t>=4.28 && t<4.5) repeatedOpened = true;
+            if (t>=5.69 && t<5.95) longOpened = true;
+            if (t>=7 && t<7.4) impactOpened = true;
+        }
+        XCTAssertFalse(shortOpened, @"rate %d",rate);
+        XCTAssertTrue(repeatedOpened, @"rate %d",rate);
+        XCTAssertTrue(longOpened, @"rate %d",rate);
+        XCTAssertFalse(impactOpened, @"rate %d",rate);
+    }
+}
+- (void)testLearningKeepsPlaybackMuted {
+    hearing::SoundActivity activity; XCTAssertTrue(activity.prepare(48000));
+    for(int i=0;i<4800;++i) {
+        XCTAssertEqual(activity.process(.1,.1,30,false,3,0,.2,nullptr,0),0);
+    }
 }
 - (void)testInterruptedBackgroundMeasurementDoesNotProduceRecommendation {
     hearing::EnvironmentProcessor p; p.prepare(48000,true); p.setCalibrationRequest(99); Noise noise;

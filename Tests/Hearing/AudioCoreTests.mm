@@ -1,5 +1,5 @@
 #import <XCTest/XCTest.h>
-#include "DSP.hpp"
+#include "SoundActivity.hpp"
 #include "HearingAudio.h"
 #include <thread>
 #include <limits>
@@ -7,26 +7,69 @@
 @interface AudioCoreTests : XCTestCase
 @end
 @implementation AudioCoreTests
-- (void)testGateThresholdHysteresisHoldAndRelease {
-    hearing::Gate gate;
-    gate.prepare(48000);
-    gate.setParameters({9,0,1});
-    for (int i=0;i<4800;++i) gate.process(.005f,3);
-    XCTAssertEqual(gate.envelope(), 0);
-    for (int i=0;i<2000;++i) gate.process(.04f,12);
-    XCTAssertEqualWithAccuracy(gate.envelope(), 1, .001);
-    for (int i=0;i<96000;++i) gate.process(.01f,7);
-    XCTAssertEqualWithAccuracy(gate.envelope(), 1, .001);
-    for (int i=0;i<24000;++i) gate.process(0,0);
-    XCTAssertEqualWithAccuracy(gate.envelope(), 1, .001);
-    for (int i=0;i<40000;++i) gate.process(0,0);
-    XCTAssertEqualWithAccuracy(gate.envelope(), 0, .001);
+- (void)testSpeechThresholdAndHoldFromLastValidFrame {
+    hearing::ActivityGate gate;
+    hearing::SoundFrame voice{.9f, 15, -30, 5, 0};
+    XCTAssertFalse(gate.advance(voice,19,.2f,false));
+    voice.prominence = 16;
+    XCTAssertTrue(gate.advance(voice,19,.2f,true));
+    hearing::SoundFrame quiet{0,0,-65,4,0};
+    for (int i=0;i<19;++i) XCTAssertTrue(gate.advance(quiet,19,.2f,true));
+    XCTAssertFalse(gate.advance(quiet,19,.2f,true));
+}
+- (void)testSustainedEventsAndRepeatedTones {
+    hearing::ActivityGate gate;
+    hearing::SoundFrame tone{.8f,22,-26,4,1500}, quiet{0,0,-70,4,0};
+    for(int i=0;i<8;++i) XCTAssertFalse(gate.advance(tone,19,.7f,false));
+    for(int i=0;i<12;++i) XCTAssertFalse(gate.advance(quiet,19,.7f,false));
+    for(int i=0;i<4;++i) XCTAssertFalse(gate.advance(tone,19,.7f,false));
+    XCTAssertTrue(gate.advance(tone,19,.7f,false));
+    for(float pitch : {0.f,1000.f}) {
+        hearing::ActivityGate fresh;
+        hearing::SoundFrame sound{0,22,-26,5,pitch};
+        for(int i=0;i<19;++i) XCTAssertFalse(fresh.advance(sound,19,.7f,false));
+        for(int i=0;i<3;++i) fresh.advance(sound,19,.7f,false);
+        XCTAssertTrue(fresh.advance(sound,19,.7f,false));
+    }
+}
+- (void)testDecayingKeyResonancesDoNotCountAsRepeatedBeeps {
+    hearing::ActivityGate gate;
+    for (int key=0; key<5; ++key) {
+        for (int frame=0; frame<8; ++frame)
+            XCTAssertFalse(gate.advance({0,24,-18.f-4*frame,5,1400},19,.7f,false));
+        for (int frame=0; frame<5; ++frame)
+            XCTAssertFalse(gate.advance({0,0,-60,4,0},19,.7f,false));
+    }
+}
+- (void)testInputTimingCanOnlyRestrictAcousticOpenings {
+    hearing::ActivityGate pure, assisted;
+    hearing::SoundFrame ambiguous{.18f,22,-30,12,0};
+    for(int i=0;i<3;++i) {
+        bool opens=pure.advance(ambiguous,19,.2f,false);
+        XCTAssertFalse(assisted.advance(ambiguous,19,.2f,true));
+        if(i==2) XCTAssertTrue(opens);
+    }
+    uint32_t seed=7;
+    for(int i=0;i<4000;++i) {
+        seed=1664525*seed+1013904223;
+        const hearing::SoundFrame f{float(seed%70)/100,float(seed%30),-float(20+seed%60),
+                                    float(seed%16),seed%3 ? 0.f : 1500.f};
+        const bool open=pure.advance(f,19,.2f,false);
+        XCTAssertFalse(assisted.advance(f,19,.2f,(seed&2)!=0) && !open);
+    }
+    hearing::InputTimes times;
+    times.record(100000000); times.record(170000000);
+    XCTAssertTrue(times.near(160000000));
+    XCTAssertFalse(times.near(99999999));
+    XCTAssertFalse(times.near(251000000));
+    times.clear();
+    XCTAssertFalse(times.near(170000000));
 }
 - (void)testEnvelopeChangesAreBounded {
-    hearing::Gate gate; gate.prepare(48000); gate.setParameters({3,0,.2});
+    hearing::Gate gate; gate.prepare(48000);
     float previous=0;
     for (int i=0;i<30000;++i) {
-        gate.process(i<1000 ? .1f : 0,i<1000 ? 12 : 0);
+        gate.process(i<1000 ? .1f : 0,i<1000);
         const float now=gate.envelope();
         XCTAssertLessThanOrEqual(std::abs(now-previous), 1.f/480 + .00001f);
         previous=now;
@@ -34,8 +77,8 @@
 }
 - (void)testNonfiniteInputCannotPoisonMeter {
     hearing::Gate gate; gate.prepare(44100);
-    XCTAssertTrue(std::isfinite(gate.process(std::numeric_limits<float>::quiet_NaN(),12)));
-    XCTAssertTrue(std::isfinite(gate.process(std::numeric_limits<float>::infinity(),12)));
+    XCTAssertTrue(std::isfinite(gate.process(std::numeric_limits<float>::quiet_NaN(),true)));
+    XCTAssertTrue(std::isfinite(gate.process(std::numeric_limits<float>::infinity(),true)));
     XCTAssertTrue(std::isfinite(gate.envelope()));
     hearing::PeakLimiter limiter; limiter.prepare(48000);
     for (float value: {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
@@ -96,17 +139,32 @@
     }
 }
 - (void)testThirtySixDecibelGainAndSmoothChanges {
-    hearing::Gate gate; gate.prepare(48000); gate.setParameters({3,36,.2});
-    for(int i=0;i<48000;++i) gate.process(.001f,12);
-    XCTAssertEqualWithAccuracy(gate.process(.001f,12),.0630957,.0001);
+    hearing::Gate gate; gate.prepare(48000); gate.updateGain(36,-60);
+    for(int i=0;i<48000;++i) gate.process(.001f,true);
+    XCTAssertEqualWithAccuracy(gate.process(.001f,true),.0630957,.0001);
     hearing::PeakLimiter limiter; limiter.prepare(48000);
     for(int i=0;i<96000;++i) {
-        if(i%4800==0) gate.setParameters({3,i%9600 ? 36.f : -12.f,.2});
-        const float y=limiter.process(gate.process(.1f*std::sin(2*M_PI*1000*i/48000),12));
+        if(i%4800==0) gate.updateGain(i%9600 ? 36.f : -12.f,-20);
+        const float y=limiter.process(gate.process(.1f*std::sin(2*M_PI*1000*i/48000),true));
         XCTAssertTrue(std::isfinite(y));
         XCTAssertLessThanOrEqual(std::abs(y),hearing::PeakLimiter::ceiling+1e-6f);
     }
 }
+- (void)testCompressionPreservesUserAttenuationAndFavorsSoftSounds {
+    auto steadyGain = [](float requested, float level) {
+        hearing::Gate gate; gate.prepare(48000);
+        float sample = 0;
+        for (int i=0; i<48000; ++i) {
+            if (i%480 == 0) gate.updateGain(requested,level);
+            sample = gate.process(.01f,true);
+        }
+        return 20*std::log10(sample/.01f);
+    };
+    XCTAssertEqualWithAccuracy(steadyGain(28,-50),28,.05);
+    XCTAssertEqualWithAccuracy(steadyGain(28,-16),18,.05);
+    XCTAssertEqualWithAccuracy(steadyGain(-12,-16),-12,.05);
+}
+
 - (void)testSampleRateConversionPreservesFrequency {
     hearing::StreamBridge bridge; bridge.prepare(44100,48000,441,480);
     std::vector<float> input(441), output(480);

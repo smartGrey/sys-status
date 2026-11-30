@@ -8,6 +8,35 @@ final class HearingIntegrationTests: XCTestCase {
         HearingStore(url: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + "/hearing.json"))
     }
 
+    func testInputTimingOnlyRunsOnAnAuthorizedListeningRoute() {
+        var authorized = false
+        var opens = 0, closes = 0
+        let monitor = InputTimingMonitor(handle: AudioHandle(), permission: { authorized }, open: { _ in
+            opens += 1
+            return .init(isEnabled: { true }, close: { closes += 1 })
+        })
+        func update(_ enabled: Bool, _ listening: Bool) -> InputTimingMonitor.Status {
+            monitor.update(enabled: enabled, listening: listening, force: true)
+        }
+        XCTAssertEqual(update(true,true), .permissionRequired)
+        authorized = true
+        XCTAssertEqual(update(false,true), .off)
+        XCTAssertEqual(update(true,false), .standby)
+        XCTAssertEqual(opens, 0)
+        XCTAssertEqual(update(true,true), .active)
+        XCTAssertEqual(update(true,true), .active)
+        authorized = false
+        XCTAssertEqual(update(true,true), .permissionRequired)
+        XCTAssertEqual(closes, 1)
+        authorized = true
+        XCTAssertEqual(update(true,true), .active)
+        XCTAssertEqual(update(true,false), .standby)
+        XCTAssertEqual(update(true,true), .active)
+        XCTAssertEqual(update(false,true), .off)
+        XCTAssertEqual(opens, 3)
+        XCTAssertEqual(closes, opens)
+    }
+
     func testMasterSwitchStopsRuntimeAndRetainsPreferencesThroughRapidChanges() async throws {
         let store = fixture()
         defer { try? FileManager.default.removeItem(at: store.url.deletingLastPathComponent()) }

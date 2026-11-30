@@ -1,6 +1,8 @@
 #include "HearingAudio.h"
 #include "DSP.hpp"
 #include "Environment.hpp"
+#include "SoundActivity.hpp"
+#include <CoreAudio/HostTime.h>
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -87,7 +89,10 @@ struct HearingEngine {
     UInt32 maxFrames=0, inputChannels=0;
     std::vector<uint8_t> bufferListStorage;
     std::vector<float> captureStorage, monoStorage, outputStorage;
-    hearing::Gate gate;
+    hearing::SoundActivity activity;
+    hearing::InputTimes inputTimes;
+    std::atomic<bool> inputAssistance{false};
+    double nanosPerSample = 0;
     hearing::EnvironmentProcessor environment;
     std::atomic<bool> resetEnvironment{true}, environmentReady{false};
     std::atomic<float> prominence{0}, environmentLatency{0};
@@ -123,7 +128,10 @@ struct HearingEngine {
         e.inputClock.store((time->mFlags & kAudioTimeStampRateScalarValid) &&
             std::isfinite(clock) && clock > .99 && clock < 1.01 ? clock : 1,
             std::memory_order_relaxed);
-        e.gate.setParameters({e.threshold.load(), e.gain.load(), e.hold.load()});
+        const float threshold = e.threshold.load(), gain = e.gain.load(), hold = e.hold.load();
+        const bool useTiming = e.inputAssistance.load(std::memory_order_acquire) &&
+            (time->mFlags & kAudioTimeStampHostTimeValid);
+        const uint64_t bufferTime = useTiming ? AudioConvertHostTimeToNanos(time->mHostTime) : 0;
         e.environment.setReduction(e.reduction.load());
         e.environment.setCalibrationRequest(e.calibrationRequest.load(std::memory_order_acquire));
         float peak=0;
@@ -138,7 +146,11 @@ struct HearingEngine {
                 x += sample / e.inputChannels;
             }
             const float processed=e.environment.process(x);
-            e.monoStorage[i]=e.gate.process(processed,e.environment.scoreDB(),e.environment.ready());
+            if (!e.captureOnly) {
+                const auto endTime = useTiming ? bufferTime + uint64_t((i+1)*e.nanosPerSample) : 0;
+                e.monoStorage[i] = e.activity.process(x,processed,e.environment.scoreDB(),
+                    e.environment.ready(),threshold,gain,hold,useTiming ? &e.inputTimes : nullptr,endTime);
+            }
         }
         const float peakDB=20*std::log10(std::max(1e-6f,peak));
         e.inputPeakDB.store(peakDB,std::memory_order_relaxed);
@@ -157,7 +169,7 @@ struct HearingEngine {
             e.calibrationStatus.store(calibration.status);
             e.calibrationResultRequest.store(calibration.request,std::memory_order_release);
         }
-        e.envelope.store(e.gate.envelope(), std::memory_order_relaxed);
+        e.envelope.store(e.captureOnly ? 0 : e.activity.envelope(), std::memory_order_relaxed);
         e.frames.fetch_add(count, std::memory_order_relaxed);
         return noErr;
     }
@@ -192,6 +204,7 @@ struct HearingEngine {
         allowed.store(false);
         if (output) { AudioOutputUnitStop(output); AudioUnitUninitialize(output); AudioComponentInstanceDispose(output); output=nullptr; }
         if (input) { AudioOutputUnitStop(input); AudioUnitUninitialize(input); AudioComponentInstanceDispose(input); input=nullptr; }
+        activity.stop();
         running.store(false); level.store(-120); envelope.store(0);
     }
 };
@@ -263,7 +276,8 @@ int32_t HearingStart(HearingEngine *engine, uint32_t inputDevice, uint32_t outpu
     for (UInt32 ch=0; ch<e.inputChannels; ++ch) list->mBuffers[ch].mNumberChannels=1;
     e.captureStorage.resize(e.maxFrames*e.inputChannels);
     e.monoStorage.resize(e.maxFrames); e.outputStorage.resize(e.maxFrames);
-    e.gate.prepare(inputRate);
+    e.nanosPerSample = 1e9/inputRate;
+    if (outputDevice && !e.activity.prepare(inputRate)) { e.stop(); return kAudio_MemFullError; }
     if (!e.environment.prepare(inputRate,e.resetEnvironment.exchange(false))) { e.stop(); return kAudio_MemFullError; }
     e.environmentLatency.store(e.environment.latencyMS());
     e.environmentReady.store(e.environment.ready());
@@ -292,6 +306,13 @@ void HearingSetParameters(HearingEngine *e, HearingParameters p) {
     e->reduction.store(std::isfinite(p.noiseReductionDB) ? std::clamp(p.noiseReductionDB,0.f,30.f) : 12);
 }
 void HearingSetOutputAllowed(HearingEngine *e, int32_t allowed) { if(e) e->allowed.store(allowed!=0,std::memory_order_release); }
+void HearingSetInputAssistance(HearingEngine *e, int32_t enabled) {
+    e->inputAssistance.store(enabled != 0, std::memory_order_release);
+    if (!enabled) e->inputTimes.clear();
+}
+void HearingRecordInputTime(HearingEngine *e, uint64_t hostNanoseconds) {
+    e->inputTimes.record(hostNanoseconds);
+}
 void HearingRequestCalibration(HearingEngine *e, uint64_t request) {
     if (e) e->calibrationRequest.store(request,std::memory_order_release);
 }

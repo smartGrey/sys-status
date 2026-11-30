@@ -45,15 +45,29 @@ struct HearingPanelView: View {
                 }.font(.caption).foregroundStyle(.secondary)
             }
             Divider()
-            HStack(alignment: .top) {
-                Toggle("开启环境声透传", isOn: Binding(get: { model.preferences.enabled }, set: { model.setEnabled($0) }))
-                    .toggleStyle(.switch).controlSize(.small).labelsHidden().background(PanelControlRegion())
-                    .accessibilityLabel("开启环境声透传")
-                Spacer(minLength: 12)
-                VStack(alignment: .trailing, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 12) {
+                    HStack(spacing: 10) {
+                        Toggle("开启环境声透传", isOn: Binding(
+                            get: { model.preferences.enabled },
+                            set: { model.setEnabled($0) }))
+                            .toggleStyle(.switch).controlSize(.small).labelsHidden()
+                            .background(PanelControlRegion())
+                            .accessibilityLabel("开启环境声透传")
+                        Toggle(isOn: Binding(
+                            get: { model.preferences.inputAssistance },
+                            set: { model.setInputAssistance($0) })) {
+                            Text("键鼠辅助过滤").font(.system(size: 11))
+                        }
+                        .toggleStyle(.checkbox).controlSize(.small)
+                        .background(PanelControlRegion())
+                        .help("返听时参考按键和点击的时刻，减少误触发。")
+                    }
+                    Spacer(minLength: 0)
                     ShortcutView(controller: model.shortcuts).background(PanelControlRegion())
-                    ShortcutMessage(controller: model.shortcuts).background(PanelControlRegion())
                 }
+                inputTimingStatus
+                ShortcutMessage(controller: model.shortcuts)
             }
         }
         .padding(.horizontal, 20)
@@ -65,6 +79,26 @@ struct HearingPanelView: View {
         .tint(Palette.accent)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { onContentSizeChange($0) }
     }
+
+    @ViewBuilder
+    private var inputTimingStatus: some View {
+        switch model.inputTimingStatus {
+        case .permissionRequired:
+            HStack(spacing: 8) {
+                Text("未获授权，返听使用纯音频").foregroundStyle(.secondary)
+                Button("允许输入监控") {
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!)
+                }
+                .controlSize(.small)
+                .background(PanelControlRegion())
+            }.font(.caption)
+        case .unavailable:
+            Text("键鼠时刻暂不可用，使用纯音频判断").font(.caption).foregroundStyle(.secondary)
+        case .standby, .active, .off:
+            EmptyView()
+        }
+    }
+
     // Routine status lives in the menu bar; retain only actions needed to recover.
     @ViewBuilder
     private var recoveryActions: some View {
@@ -170,6 +204,8 @@ private struct ShortcutMessage: View {
                     Button("重试") { controller.retryIfNeeded() }.font(.caption).buttonStyle(.plain)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .background(PanelControlRegion())
         }
     }
 }

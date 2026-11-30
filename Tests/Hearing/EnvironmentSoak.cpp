@@ -1,9 +1,10 @@
 #include "Environment.hpp"
-#include "DSP.hpp"
+#include "SoundActivity.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
+#include <string_view>
 #include <sys/resource.h>
 
 static thread_local bool processing = false;
@@ -16,9 +17,11 @@ void* operator new(size_t n) {
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, size_t) noexcept { std::free(p); }
 
-int main() {
+int main(int argc, char** argv) {
+    const bool withInput = argc == 2 && std::string_view(argv[1]) == "--with-input";
+    hearing::InputTimes inputTimes;
     hearing::EnvironmentProcessor environment; environment.prepare(48000,true);
-    hearing::Gate gate; gate.prepare(48000); gate.setParameters({9,24,1});
+    hearing::SoundActivity activity; if (!activity.prepare(48000)) return 1;
     hearing::StreamBridge bridge; bridge.prepare(48000,48000,480,480);
     std::array<float,480> input{}, output{};
     std::array<size_t,1001> durationHistogram{};
@@ -35,7 +38,13 @@ int main() {
         }
         if(block%10000==0) environment.setReduction(block%30000 == 0 ? 0 : block%30000 == 10000 ? 18 : 30);
         const auto start=std::chrono::steady_clock::now(); processing=true;
-        for(auto& x:input) x=gate.process(environment.process(x),environment.scoreDB(),environment.ready());
+        uint64_t time = uint64_t(block)*10000000;
+        if (withInput && block%9 == 0) inputTimes.record(time);
+        for(auto& x:input) {
+            time += 20833;
+            const float wet=environment.process(x);
+            x=activity.process(x,wet,environment.scoreDB(),environment.ready(),9,24,1,withInput ? &inputTimes : nullptr,time);
+        }
         bridge.push(input.data(),input.size()); bridge.render(output.data(),output.size());
         processing=false;
         const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();

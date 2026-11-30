@@ -22,6 +22,8 @@ final class HearingModel: ObservableObject {
     @Published private(set) var recommendations: [ThresholdRecommendation] = []
     @Published private(set) var sleeping = false
     let handle: AudioHandle
+    @Published private(set) var inputTimingStatus: InputTimingMonitor.Status = .off
+    private let inputTiming: InputTimingMonitor
     private let backend: AudioBackend
     private let registry = DeviceRegistry()
     private let logger = Logger(subsystem: "com.smartgrey.netrate.hearing", category: "Lifecycle")
@@ -60,6 +62,7 @@ final class HearingModel: ObservableObject {
         permission = authorization()
         let handle = AudioHandle()
         self.handle = handle
+        self.inputTiming = InputTimingMonitor(handle: handle)
         self.backend = AudioBackend(handle: handle)
         shortcuts.onToggle = { [weak self] in
             guard let self else { return }
@@ -75,6 +78,7 @@ final class HearingModel: ObservableObject {
             guard let self, !self.shuttingDown else { return }
             if self.activeCalibration != 0 { self.cancelCalibration(restore: false) }
             self.revision &+= 1
+            self.inputTiming.stop()
             self.needsForceRestart = true
             self.starting = true
         }
@@ -121,6 +125,7 @@ final class HearingModel: ObservableObject {
     private func updatePolling() {
         guard !shuttingDown else { return }
         let active = isListening || starting || calibrating
+        updateInputTiming()
         registry.setMonitoringAudio(active && !sleeping)
         let interval = RuntimePolling.interval(active: active, sleeping: sleeping)
         guard interval != pollingInterval else { return }
@@ -169,6 +174,20 @@ final class HearingModel: ObservableObject {
         }
         reconcile()
     }
+    func setInputAssistance(_ enabled: Bool) {
+        guard !shuttingDown, enabled != preferences.inputAssistance else { return }
+        preferences.inputAssistance = enabled
+        persist()
+        if enabled && !CGPreflightListenEventAccess() { _ = CGRequestListenEventAccess() }
+        updateInputTiming(force: true)
+    }
+
+    private func updateInputTiming(force: Bool = false) {
+        let status = inputTiming.update(enabled: preferences.inputAssistance,
+            listening: !shuttingDown && isListening && !calibrating && !sleeping, force: force)
+        if status != inputTimingStatus { inputTimingStatus = status }
+    }
+
     func setThreshold(_ value: Double) { preferences.thresholdDB = value.rounded(); parametersChanged() }
     func setReduction(_ value: Double) { preferences.noiseReductionDB = value.rounded(); parametersChanged() }
     func setGain(_ value: Double) { preferences.gainDB = value.rounded(); parametersChanged() }
@@ -392,6 +411,7 @@ final class HearingModel: ObservableObject {
         // Mute and detach synchronously before another feature can own the hardware.
         shuttingDown = true; revision &+= 1
         HearingRequestCalibration(handle.pointer, 0)
+        inputTiming.stop()
         shortcuts.shutdown()
         handle.mute(); retryTask?.cancel(); timer?.invalidate(); timer = nil
         registry.stop()

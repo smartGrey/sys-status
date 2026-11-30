@@ -66,6 +66,14 @@ final class PolicyTests: XCTestCase {
         XCTAssertEqual(p.thresholdDB, 3); XCTAssertEqual(p.gainDB, 36); XCTAssertEqual(p.holdSeconds, 0.2)
         XCTAssertEqual(try JSONDecoder().decode(HearingPreferences.self, from: JSONEncoder().encode(p)), p)
     }
+    func testUpgradeKeepsAudioParametersAndDefaultsInputTimingOff() throws {
+        let old = Data(#"{"enabled":true,"thresholdDB":19,"gainDB":28,"noiseReductionDB":24,"holdSeconds":0.7,"allowed":[]}"#.utf8)
+        var p = try JSONDecoder().decode(HearingPreferences.self, from: old)
+        XCTAssertFalse(p.inputAssistance)
+        XCTAssertEqual([p.thresholdDB,p.gainDB,p.noiseReductionDB,p.holdSeconds],[19,28,24,0.7])
+        p.inputAssistance = true
+        XCTAssertEqual(try JSONDecoder().decode(HearingPreferences.self, from: JSONEncoder().encode(p)), p)
+    }
     func testRecommendationsRemainDistinctAndBounded() {
         for normal in [-100.0, 6, 9, 27, 100] {
             let values = Calibration.recommendations(normal: normal).map(\.value)

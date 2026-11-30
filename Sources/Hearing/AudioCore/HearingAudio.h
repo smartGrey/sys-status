@@ -46,6 +46,9 @@ int32_t HearingStart(HearingEngine *, uint32_t inputDevice, uint32_t outputDevic
 void HearingStop(HearingEngine *);
 void HearingSetParameters(HearingEngine *, HearingParameters);
 void HearingSetOutputAllowed(HearingEngine *, int32_t allowed);
+// Input timing calls are confined to the main thread. Times use the host clock.
+void HearingSetInputAssistance(HearingEngine *, int32_t enabled);
+void HearingRecordInputTime(HearingEngine *, uint64_t hostNanoseconds);
 // Atomic commands, safe while running. A zero request cancels calibration.
 void HearingRequestCalibration(HearingEngine *, uint64_t request);
 void HearingInvalidateEnvironment(HearingEngine *);
