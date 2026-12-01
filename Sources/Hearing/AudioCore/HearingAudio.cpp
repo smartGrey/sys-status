@@ -1,6 +1,7 @@
 #include "HearingAudio.h"
 #include "DSP.hpp"
 #include "Environment.hpp"
+#include "MediaDucking.hpp"
 #include "SoundActivity.hpp"
 #include <CoreAudio/HostTime.h>
 #include <AudioToolbox/AudioToolbox.h>
@@ -107,11 +108,12 @@ struct HearingEngine {
     std::atomic<double> inputClock{1};
     std::atomic<uint64_t> frames{0}, outputFrames{0}, callbackErrors{0};
     std::atomic<int32_t> lastError{0};
-    std::atomic<bool> allowed{false}, running{false};
+    hearing::MediaDucking media;
+    std::atomic<bool> running{false};
     bool captureOnly=true;
 
     void error(OSStatus status) noexcept {
-        lastError.store(status); callbackErrors.fetch_add(1); allowed.store(false);
+        lastError.store(status); callbackErrors.fetch_add(1); media.setOutputAllowed(false);
     }
     static OSStatus capture(void *context, AudioUnitRenderActionFlags *flags,
                             const AudioTimeStamp *time, UInt32 bus, UInt32 count, AudioBufferList *) {
@@ -169,7 +171,9 @@ struct HearingEngine {
             e.calibrationStatus.store(calibration.status);
             e.calibrationResultRequest.store(calibration.request,std::memory_order_release);
         }
-        e.envelope.store(e.captureOnly ? 0 : e.activity.envelope(), std::memory_order_relaxed);
+        const float envelope = e.captureOnly ? 0 : e.activity.envelope();
+        e.envelope.store(envelope, std::memory_order_relaxed);
+        e.media.setPassing(envelope > .001f);
         e.frames.fetch_add(count, std::memory_order_relaxed);
         return noErr;
     }
@@ -183,7 +187,7 @@ struct HearingEngine {
         const double outputClock=(time->mFlags & kAudioTimeStampRateScalarValid) ? time->mRateScalar : 1;
         e.bridge.render(e.outputStorage.data(), count,
                        outputClock>0 ? e.inputClock.load()/outputClock : 1);
-        if (!e.allowed.load(std::memory_order_acquire)) {
+        if (!e.media.outputAllowed()) {
             e.bridge.outputPeakDB.store(-120,std::memory_order_relaxed);
             *flags |= kAudioUnitRenderAction_OutputIsSilence;
             return noErr;
@@ -201,9 +205,10 @@ struct HearingEngine {
         return noErr;
     }
     void stop() {
-        allowed.store(false);
+        media.setOutputAllowed(false);
         if (output) { AudioOutputUnitStop(output); AudioUnitUninitialize(output); AudioComponentInstanceDispose(output); output=nullptr; }
         if (input) { AudioOutputUnitStop(input); AudioUnitUninitialize(input); AudioComponentInstanceDispose(input); input=nullptr; }
+        media.setDevice(kAudioObjectUnknown);
         activity.stop();
         running.store(false); level.store(-120); envelope.store(0);
     }
@@ -291,6 +296,7 @@ int32_t HearingStart(HearingEngine *engine, uint32_t inputDevice, uint32_t outpu
     if (!status && e.output) status=AudioUnitSetProperty(e.output,kAudioUnitProperty_SetRenderCallback,kAudioUnitScope_Input,0,&out,sizeof(out));
     if (!status) status=AudioUnitInitialize(e.input);
     if (!status && e.output) status=AudioUnitInitialize(e.output);
+    if (!status && e.output) e.media.setDevice(outputDevice);
     if (!status) status=AudioOutputUnitStart(e.input);
     if (!status && e.output) status=AudioOutputUnitStart(e.output);
     if (status) { e.stop(); e.lastError.store(status); return status; }
@@ -305,7 +311,8 @@ void HearingSetParameters(HearingEngine *e, HearingParameters p) {
     e->hold.store(std::isfinite(p.holdSeconds) ? std::clamp(p.holdSeconds,.2f,3.f) : 1);
     e->reduction.store(std::isfinite(p.noiseReductionDB) ? std::clamp(p.noiseReductionDB,0.f,30.f) : 12);
 }
-void HearingSetOutputAllowed(HearingEngine *e, int32_t allowed) { if(e) e->allowed.store(allowed!=0,std::memory_order_release); }
+void HearingSetOutputAllowed(HearingEngine *e, int32_t allowed) { if(e) e->media.setOutputAllowed(allowed != 0); }
+void HearingSetMediaVolumePercent(HearingEngine *e, float percent) { if(e) e->media.setRetainedPercent(percent); }
 void HearingSetInputAssistance(HearingEngine *e, int32_t enabled) {
     e->inputAssistance.store(enabled != 0, std::memory_order_release);
     if (!enabled) e->inputTimes.clear();
@@ -328,6 +335,7 @@ HearingSnapshot HearingReadSnapshot(HearingEngine *e) {
     HearingSnapshot s{};
     if (!e) return s;
     s.levelDB=e->level.load(); s.envelope=e->envelope.load();
+    s.mediaDuckingError=e->media.error();
     s.prominenceDB=e->prominence.load(); s.environmentReady=e->environmentReady.load();
     s.environmentLatencyMilliseconds=e->environmentLatency.load();
     s.calibrationRequest=e->calibrationResultRequest.load(std::memory_order_acquire);

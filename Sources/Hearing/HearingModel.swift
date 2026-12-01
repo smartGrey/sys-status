@@ -13,6 +13,7 @@ final class HearingModel: ObservableObject {
     @Published private(set) var permission: AVAuthorizationStatus
     private(set) var prominenceDB: Double = 0
     @Published private(set) var environmentReady = false
+    @Published private(set) var mediaVolumeUnavailable = false
     private(set) var envelope: Float = 0
     @Published private(set) var starting = false
     @Published private(set) var errorMessage: String?
@@ -191,6 +192,12 @@ final class HearingModel: ObservableObject {
     func setThreshold(_ value: Double) { preferences.thresholdDB = value.rounded(); parametersChanged() }
     func setReduction(_ value: Double) { preferences.noiseReductionDB = value.rounded(); parametersChanged() }
     func setGain(_ value: Double) { preferences.gainDB = value.rounded(); parametersChanged() }
+    func setMediaVolumePosition(_ value: Double) {
+        let position = MediaVolumeScale.clamped(value).rounded()
+        guard preferences.mediaVolumePosition != position else { return }
+        preferences.mediaVolumePosition = position
+        parametersChanged()
+    }
     func setHold(_ value: Double) { preferences.holdSeconds = (value * 10).rounded() / 10; parametersChanged() }
     private func parametersChanged() {
         preferences.normalize()
@@ -368,6 +375,8 @@ final class HearingModel: ObservableObject {
             reconcile(force: true)
         }
         let snapshot = handle.snapshot()
+        let mediaUnavailable = snapshot.mediaDuckingError != 0
+        if mediaVolumeUnavailable != mediaUnavailable { mediaVolumeUnavailable = mediaUnavailable }
         if !starting && snapshot.running != 0 {
             prominenceDB = Double(snapshot.prominenceDB); envelope = snapshot.envelope
             let ready = snapshot.environmentReady != 0

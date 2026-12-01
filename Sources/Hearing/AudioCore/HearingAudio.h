@@ -37,6 +37,7 @@ typedef struct {
     uint64_t callbackErrors;
     int32_t lastError;
     int32_t running;
+    int32_t mediaDuckingError;
 } HearingSnapshot;
 HearingEngine *HearingCreate(void);
 void HearingDestroy(HearingEngine *);
@@ -46,6 +47,8 @@ int32_t HearingStart(HearingEngine *, uint32_t inputDevice, uint32_t outputDevic
 void HearingStop(HearingEngine *);
 void HearingSetParameters(HearingEngine *, HearingParameters);
 void HearingSetOutputAllowed(HearingEngine *, int32_t allowed);
+// Other audio on the playback device. 100 releases ducking; 0 mutes it while passing.
+void HearingSetMediaVolumePercent(HearingEngine *, float percent);
 // Input timing calls are confined to the main thread. Times use the host clock.
 void HearingSetInputAssistance(HearingEngine *, int32_t enabled);
 void HearingRecordInputTime(HearingEngine *, uint64_t hostNanoseconds);

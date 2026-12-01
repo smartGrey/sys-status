@@ -15,6 +15,7 @@ final class AudioHandle: @unchecked Sendable {
                                            gainDB: Float(preferences.gainDB),
                                            holdSeconds: Float(preferences.holdSeconds),
                                            noiseReductionDB: Float(preferences.noiseReductionDB)))
+        HearingSetMediaVolumePercent(pointer, Float(MediaVolumeScale.retainedPercent(at: preferences.mediaVolumePosition)))
     }
 }
 

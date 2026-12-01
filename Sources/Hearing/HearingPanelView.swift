@@ -19,19 +19,25 @@ struct HearingPanelView: View {
                     .background(PanelControlRegion())
                 calibration.background(PanelControlRegion())
             }
-            parameter("透传音量", value: String(format: "%+.0f dB", model.preferences.gainDB)) {
-                Slider(value: Binding(get: { model.preferences.gainDB }, set: { model.setGain($0) }),
-                       in: -12 ... 36, step: 1).accessibilityLabel("环境声增益，单位 dB")
+            VStack(alignment: .leading, spacing: 10) {
+                parameter("关闭等待", value: Binding(get: { model.preferences.holdSeconds }, set: model.setHold),
+                          readout: String(format: "%.1f 秒", model.preferences.holdSeconds), range: 0.2 ... 3, step: 0.1,
+                          marks: [.init(value: 1, title: "1 秒", help: "恢复默认的关闭等待时间。")])
+                parameter("低噪抑制", value: Binding(get: { model.preferences.noiseReductionDB }, set: model.setReduction),
+                          readout: model.preferences.noiseReductionDB == 0 ? "关闭" : String(format: "%.0f dB", model.preferences.noiseReductionDB),
+                          range: 0 ... 30, marks: [.init(value: 18, title: "18 dB", help: "超过 18 dB 后，会加强对微弱背景声的抑制。")],
+                          help: "设置底噪的最大衰减。设为 0 可关闭降噪，触发灵敏度单独调节。")
+                parameter("透传音量", value: Binding(get: { model.preferences.gainDB }, set: model.setGain),
+                          readout: String(format: "%+.0f dB", model.preferences.gainDB), range: -12 ... 36,
+                          marks: [.init(value: 0, title: "0 dB", help: "以原始增益透传环境声。")])
+                parameter("返听媒体音量", value: Binding(get: { model.preferences.mediaVolumePosition }, set: model.setMediaVolumePosition),
+                          readout: "\(Int(model.preferences.mediaVolumePosition.rounded()))%", range: 0 ... 100,
+                          marks: [.init(value: 0, title: "静音", help: "返听时将其他应用静音。"),
+                                  .init(value: 100, title: "原音量", help: "返听时保留其他应用的原始音量。")],
+                          help: "返听时调节其他应用的音量。百分比表示滑杆位置。")
             }
-            parameter("底噪抑制", value: model.preferences.noiseReductionDB == 0 ? "关闭" : String(format: "%.0f dB", model.preferences.noiseReductionDB)) {
-                Slider(value: Binding(get: { model.preferences.noiseReductionDB }, set: { model.setReduction($0) }),
-                       in: 0 ... 30, step: 1)
-                    .accessibilityLabel("底噪最大衰减，单位 dB，零表示关闭降噪")
-                    .help("最多减弱多少底噪；18 dB 以上加强抑制，弱声可能减弱；0 为关闭，不影响触发灵敏度")
-            }
-            parameter("关闭等待", value: String(format: "%.1f 秒", model.preferences.holdSeconds)) {
-                Slider(value: Binding(get: { model.preferences.holdSeconds }, set: { model.setHold($0) }),
-                       in: 0.2 ... 3, step: 0.1).accessibilityLabel("关闭等待时间，单位秒")
+            if model.mediaVolumeUnavailable {
+                Text("当前输出设备暂时无法调节媒体音量。").font(.caption).foregroundStyle(.secondary)
             }
             Divider()
             devices
@@ -122,11 +128,12 @@ struct HearingPanelView: View {
                 .foregroundStyle(.secondary).monospacedDigit()
         }
     }
-    private func parameter<Content: View>(_ name: String, value: String,
-                                         @ViewBuilder content: () -> Content) -> some View {
+    private func parameter(_ name: String, value: Binding<Double>, readout: String, range: ClosedRange<Double>,
+                           step: Double = 1, marks: [HearingSliderMark], help: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            parameterLabel(name, value: value)
-            content().controlSize(.small).background(PanelControlRegion())
+            parameterLabel(name, value: readout)
+            HearingParameterSlider(name: name, value: value, readout: readout, range: range, step: step,
+                                   marks: marks, help: help, tint: Palette.accent)
         }
     }
     private var calibration: some View {

@@ -1,5 +1,6 @@
 @testable import StatusBarCore
 import AppKit
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -47,6 +48,8 @@ final class HearingIntegrationTests: XCTestCase {
         try tool.setEnabled(true)
         let first = try XCTUnwrap(tool.model)
         XCTAssertEqual(first.preferences.thresholdDB, 14)
+        XCTAssertEqual(first.preferences.mediaVolumePosition, 100)
+        first.setMediaVolumePosition(20)
         try tool.setEnabled(false)
         try tool.setEnabled(true)
         try tool.setEnabled(false)
@@ -55,6 +58,7 @@ final class HearingIntegrationTests: XCTestCase {
         XCTAssertNotNil(tool.model)
         XCTAssertFalse(tool.model === first)
         XCTAssertEqual(tool.model?.preferences.noiseReductionDB, 26)
+        XCTAssertEqual(tool.model?.preferences.mediaVolumePosition, 20)
         XCTAssertNil(tool.model?.shortcuts.binding)
         try tool.setEnabled(false)
         await tool.stop()?.value
@@ -130,6 +134,66 @@ final class HearingIntegrationTests: XCTestCase {
 }
 
 extension HearingIntegrationTests {
+    func testHearingSliderMarksAndFineAdjustmentsReachPreferences() throws {
+        let store = HearingStore(url: AppDataFile.hearing.url(in: try temporaryDirectory()))
+        try store.update { $0.audio.holdSeconds = 2 }
+        let model = HearingModel(store: store, shortcuts: HearingShortcutController(store: store), authorization: { .denied })
+        let host = NSHostingView(rootView: HearingPanelView(model: model, contentWidth: 360) { _ in })
+        let size = NSSize(width: 360, height: host.fittingSize.height + PanelChrome.headerHeight)
+        let window = StatusPanelWindow(contentRect: NSRect(origin: .zero, size: size),
+                                       styleMask: .borderless, backing: .buffered, defer: false)
+        let chrome = PanelChrome(title: "监听环境音", body: host, window: window)
+        chrome.layoutSubtreeIfNeeded()
+
+        for (name, titles) in [("关闭等待", ["1 秒"]), ("低噪抑制", ["18 dB"]),
+                               ("透传音量", ["0 dB"]), ("返听媒体音量", ["静音", "原音量"])] {
+            let row = try XCTUnwrap(view(host) { (row: HearingSliderControl) in row.slider.cell?.accessibilityLabel() == name })
+            let accessibleSlider = try XCTUnwrap(NSAccessibility.unignoredDescendant(of: row.slider) as? NSAccessibilityProtocol)
+            XCTAssertEqual(accessibleSlider.accessibilityRole(), .slider)
+            XCTAssertEqual(row.slider.numberOfTickMarks, 0)
+            let center = NSPoint(x: row.slider.bounds.midX, y: row.slider.bounds.midY)
+            let hit = try XCTUnwrap(chrome.hitTest(chrome.convert(center, from: row.slider), primaryClick: true))
+            XCTAssertTrue(hit === row.slider || hit.isDescendant(of: row.slider))
+            let buttons = row.subviews.compactMap { $0 as? NSButton }
+            XCTAssertEqual(buttons.map(\.title), titles)
+            for button in buttons {
+                XCTAssertTrue(row.bounds.contains(button.frame))
+                let accessibleButton = try XCTUnwrap(NSAccessibility.unignoredDescendant(of: button) as? NSAccessibilityProtocol)
+                XCTAssertEqual(accessibleButton.accessibilityRole(), .button)
+                _ = accessibleButton.accessibilityPerformPress()
+                switch button.title {
+                case "1 秒":
+                    XCTAssertEqual(model.preferences.holdSeconds, 1)
+                    XCTAssertTrue(accessibleSlider.accessibilityPerformIncrement())
+                    XCTAssertEqual(model.preferences.holdSeconds, 1.1)
+                case "18 dB": XCTAssertEqual(model.preferences.noiseReductionDB, 18)
+                case "0 dB": XCTAssertEqual(model.preferences.gainDB, 0)
+                case "静音": XCTAssertEqual(model.preferences.mediaVolumePosition, 0)
+                case "原音量":
+                    XCTAssertEqual(model.preferences.mediaVolumePosition, 100)
+                    let slider = row.slider
+                    let cell = try XCTUnwrap(slider.cell as? NSSliderCell)
+                    let knob = cell.knobRect(flipped: slider.isFlipped)
+                    let start = NSPoint(x: knob.midX, y: knob.midY)
+                    let middle = NSPoint(x: slider.bounds.midX, y: knob.midY)
+                    XCTAssertTrue(cell.startTracking(at: start, in: slider))
+                    XCTAssertTrue(cell.continueTracking(last: start, current: middle, in: slider))
+                    cell.stopTracking(last: start, current: middle, in: slider, mouseIsUp: true)
+                    XCTAssertTrue(slider.sendAction(slider.action, to: slider.target))
+                    XCTAssertEqual(model.preferences.mediaVolumePosition, 50)
+                    XCTAssertTrue(accessibleSlider.accessibilityPerformDecrement())
+                    XCTAssertEqual(model.preferences.mediaVolumePosition, 49)
+                    let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                        timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "",
+                        charactersIgnoringModifiers: "", isARepeat: false, keyCode: 123))
+                    row.slider.keyDown(with: key)
+                    XCTAssertEqual(model.preferences.mediaVolumePosition, 48)
+                default: XCTFail("Unexpected slider mark")
+                }
+            }
+        }
+    }
+
     func testDropdownAnchoringAndClosingCancelsShortcutRecording() async throws {
         let app = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.screens.last)

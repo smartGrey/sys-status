@@ -70,9 +70,42 @@ final class PolicyTests: XCTestCase {
         let old = Data(#"{"enabled":true,"thresholdDB":19,"gainDB":28,"noiseReductionDB":24,"holdSeconds":0.7,"allowed":[]}"#.utf8)
         var p = try JSONDecoder().decode(HearingPreferences.self, from: old)
         XCTAssertFalse(p.inputAssistance)
+        XCTAssertEqual(p.mediaVolumePosition, 100)
         XCTAssertEqual([p.thresholdDB,p.gainDB,p.noiseReductionDB,p.holdSeconds],[19,28,24,0.7])
         p.inputAssistance = true
+        p.mediaVolumePosition = 20
         XCTAssertEqual(try JSONDecoder().decode(HearingPreferences.self, from: JSONEncoder().encode(p)), p)
+    }
+    func testMediaVolumeScaleAndBounds() {
+        XCTAssertEqual(MediaVolumeScale.retainedPercent(at: 0), 0)
+        XCTAssertEqual(MediaVolumeScale.retainedPercent(at: 1), 0.0001, accuracy: 1e-12)
+        XCTAssertEqual(MediaVolumeScale.retainedPercent(at: 50), 12.5)
+        XCTAssertEqual(MediaVolumeScale.retainedPercent(at: 100), 100)
+        for step in 1...100 {
+            XCTAssertGreaterThan(MediaVolumeScale.retainedPercent(at: Double(step)),
+                                 MediaVolumeScale.retainedPercent(at: Double(step - 1)))
+        }
+        var p = HearingPreferences()
+        for (value, expected) in [(-10.0, 0.0), (101, 100), (.nan, 100)] {
+            p.mediaVolumePosition = value
+            p.normalize()
+            XCTAssertEqual(p.mediaVolumePosition, expected)
+        }
+    }
+
+    func testLegacyMediaVolumeKeepsItsLevelAcrossMigrationAndSave() throws {
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        for retained in 0...100 {
+            let old = Data("""
+                {"enabled":true,"thresholdDB":9,"gainDB":6,"noiseReductionDB":12,"holdSeconds":1,"allowed":[],"mediaVolumePercent":\(retained)}
+                """.utf8)
+            let preferences = try decoder.decode(HearingPreferences.self, from: old)
+            XCTAssertEqual(MediaVolumeScale.retainedPercent(at: preferences.mediaVolumePosition),
+                           Double(retained), accuracy: 1e-10)
+            let saved = try encoder.encode(preferences)
+            XCTAssertEqual(try decoder.decode(HearingPreferences.self, from: saved), preferences)
+        }
     }
     func testRecommendationsRemainDistinctAndBounded() {
         for normal in [-100.0, 6, 9, 27, 100] {

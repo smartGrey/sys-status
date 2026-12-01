@@ -17,11 +17,14 @@ struct HearingPreferences: Codable, Equatable, Sendable {
     var thresholdDB: Double = 9 // relative spectral prominence, not dBFS
     var noiseReductionDB: Double = 12
     var gainDB: Double = 6
+    var mediaVolumePosition: Double = 100
     var holdSeconds: Double = 1
     var allowed: [AllowedDevice] = []
     var inputAssistance = false
 
     init() {}
+
+    private enum LegacyKeys: String, CodingKey { case mediaVolumePercent }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -29,6 +32,14 @@ struct HearingPreferences: Codable, Equatable, Sendable {
         thresholdDB = try values.decode(Double.self, forKey: .thresholdDB)
         noiseReductionDB = try values.decode(Double.self, forKey: .noiseReductionDB)
         gainDB = try values.decode(Double.self, forKey: .gainDB)
+        if let position = try values.decodeIfPresent(Double.self, forKey: .mediaVolumePosition) {
+            mediaVolumePosition = MediaVolumeScale.clamped(position)
+        } else {
+            let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+            if let retained = try legacy.decodeIfPresent(Int.self, forKey: .mediaVolumePercent) {
+                mediaVolumePosition = MediaVolumeScale.position(forRetainedPercent: retained)
+            }
+        }
         holdSeconds = try values.decode(Double.self, forKey: .holdSeconds)
         allowed = try values.decode([AllowedDevice].self, forKey: .allowed)
         inputAssistance = try values.decodeIfPresent(Bool.self, forKey: .inputAssistance) ?? false
@@ -38,12 +49,29 @@ struct HearingPreferences: Codable, Equatable, Sendable {
         thresholdDB = thresholdDB.isFinite ? min(30, max(3, thresholdDB)) : 9
         noiseReductionDB = noiseReductionDB.isFinite ? min(30, max(0, noiseReductionDB)) : 12
         gainDB = gainDB.isFinite ? min(36, max(-12, gainDB)) : 6
+        mediaVolumePosition = MediaVolumeScale.clamped(mediaVolumePosition)
         holdSeconds = holdSeconds.isFinite ? min(3, max(0.2, holdSeconds)) : 1
         var seen = Set<DeviceKey>()
         allowed = allowed.filter { !$0.key.uid.isEmpty && seen.insert($0.key).inserted }
     }
     func allows(_ key: DeviceKey) -> Bool { allowed.contains { $0.key == key } }
 
+}
+
+enum MediaVolumeScale {
+    static func clamped(_ percent: Double) -> Double {
+        percent.isFinite ? min(100, max(0, percent)) : 100
+    }
+
+    static func retainedPercent(at position: Double) -> Double {
+        let fraction = clamped(position) / 100
+        return 100 * fraction * fraction * fraction
+    }
+
+    // Older configurations stored retained amplitude. Keep that exact level until the user adjusts it.
+    static func position(forRetainedPercent percent: Int) -> Double {
+        100 * cbrt(clamped(Double(percent)) / 100)
+    }
 }
 
 struct AudioDevice: Equatable, Identifiable, Sendable {
