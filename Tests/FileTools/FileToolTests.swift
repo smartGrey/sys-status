@@ -197,11 +197,12 @@ final class FileToolTests: XCTestCase {
         menu.autoenablesItems = false
         var selection: URL?
         var messages: [FileTool.Message] = []
-        let tools = FileToolsMenu(select: { _, _ in selection }, present: { messages.append($0) })
+        let tools = FileToolsMenu(favoritesFile: try temporaryDirectory().appending(path: "favorites.json"), select: { _, _ in selection }, present: { messages.append($0) })
         tools.add(to: menu)
         XCTAssertEqual(menu.items.map(\.title), ["统计文本行数", "清理 Mac 附加文件"])
         func click(_ index: Int) async throws {
-            menu.performActionForItem(at: index)
+            if index == 0 { try XCTUnwrap(menu.items[0].submenu).performActionForItem(at: 0) }
+            else { menu.performActionForItem(at: index) }
             XCTAssertTrue(menu.items.allSatisfy { !$0.isEnabled })
             let deadline = ContinuousClock.now + .seconds(3)
             while !menu.items[0].isEnabled && ContinuousClock.now < deadline {
@@ -237,7 +238,7 @@ final class FileToolTests: XCTestCase {
         menu.autoenablesItems = false
         var selection: URL? = root
         var pickerRequests: [(FileTool, URL?)] = []
-        let tools = FileToolsMenu(select: { tool, directory in
+        let tools = FileToolsMenu(favoritesFile: try temporaryDirectory().appending(path: "favorites.json"), select: { tool, directory in
             pickerRequests.append((tool, directory))
             return selection
         })
@@ -254,11 +255,23 @@ final class FileToolTests: XCTestCase {
             try XCTUnwrap(panel.titlebarAccessoryViewControllers.flatMap { descendants($0.view) }
                 .compactMap { $0 as? NSButton }.first { $0.title == "重新选择" })
         }
-        menu.performActionForItem(at: 0)
+        try XCTUnwrap(menu.items[0].submenu).performActionForItem(at: 0)
         let panel = try await waitForResult()
         let content = try XCTUnwrap(panel.contentView)
         XCTAssertTrue(panel.styleMask.contains(.resizable))
-        XCTAssertGreaterThanOrEqual(try reselect(panel).frame.width, try reselect(panel).intrinsicContentSize.width)
+        func checkTitlebar(_ panel: FileToolResultPanel) throws {
+            let chrome = try XCTUnwrap(panel.contentView?.superview)
+            chrome.layoutSubtreeIfNeeded()
+            let title = try XCTUnwrap(view(chrome) { (label: NSTextField) in label.stringValue == panel.title })
+            let button = try reselect(panel)
+            XCTAssertGreaterThanOrEqual(button.frame.width, button.intrinsicContentSize.width)
+            let center = (panel.contentLayoutRect.maxY + panel.frame.height) / 2
+            let widgets = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap(panel.standardWindowButton)
+            for element in widgets + [title as NSView, button] {
+                XCTAssertEqual(element.convert(element.bounds, to: nil).midY, center, accuracy: 0.5)
+            }
+        }
+        try checkTitlebar(panel)
         func button(_ title: String) throws -> NSButton {
             try XCTUnwrap(descendants(content).compactMap { $0 as? NSButton }.first { $0.title == title })
         }
@@ -323,6 +336,7 @@ final class FileToolTests: XCTestCase {
         let newSize = NSSize(width: originalSize.width + 180, height: originalSize.height + 100)
         panel.setContentSize(newSize)
         content.layoutSubtreeIfNeeded()
+        try checkTitlebar(panel)
         XCTAssertGreaterThan(outline.tableColumns[0].width, originalWidth + 100)
         XCTAssertGreaterThan(scroll.frame.height, originalHeight + 80)
         disclosure.performClick(nil)
@@ -345,6 +359,7 @@ final class FileToolTests: XCTestCase {
         XCTAssertTrue(nextViews.contains { ($0 as? NSTextField)?.stringValue == "7" })
         menu.performActionForItem(at: 1)
         let emptyCleanup = try await waitForResult()
+        try checkTitlebar(emptyCleanup)
         XCTAssertTrue(emptyCleanup.styleMask.contains(.resizable))
         XCTAssertEqual(try reselect(emptyCleanup).title, "重新选择")
         XCTAssertTrue(descendants(try XCTUnwrap(emptyCleanup.contentView)).contains {
@@ -366,7 +381,7 @@ final class FileToolTests: XCTestCase {
         let app = NSApplication.shared
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let tools = FileToolsMenu(present: { _ in XCTFail("Cancelling the picker should show no result.") })
+        let tools = FileToolsMenu(favoritesFile: try temporaryDirectory().appending(path: "favorites.json"), present: { _ in XCTFail("Cancelling the picker should show no result.") })
         tools.add(to: menu)
 
         func waitUntil(_ condition: () -> Bool) async throws {
@@ -377,7 +392,8 @@ final class FileToolTests: XCTestCase {
         }
 
         for (index, tool) in FileTool.allCases.enumerated() {
-            menu.performActionForItem(at: index)
+            if index == 0 { try XCTUnwrap(menu.items[0].submenu).performActionForItem(at: 0) }
+            else { menu.performActionForItem(at: index) }
             try await waitUntil { app.windows.contains { $0 is NSOpenPanel && $0.isVisible } }
             guard let panel = app.windows.first(where: { $0 is NSOpenPanel && $0.isVisible }) as? NSOpenPanel else {
                 XCTFail("The native picker did not open for \(tool.title).")

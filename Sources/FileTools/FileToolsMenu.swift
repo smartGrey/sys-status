@@ -49,10 +49,13 @@ final class FileToolsMenu: NSObject, NSWindowDelegate {
     private let select: @MainActor (FileTool, URL?) async -> URL?
     private let present: (@MainActor (FileTool.Message) -> Void)?
     private var resultPanel: FileToolResultPanel?
+    private let locations = NSMenu(title: FileTool.count.title)
+    private var favorites: LineCountFavorites
     private var items: [NSMenuItem] = []
     private var busy = false
 
-    init(select: @escaping @MainActor (FileTool, URL?) async -> URL? = { tool, directory in
+    init(favoritesFile: URL,
+         select: @escaping @MainActor (FileTool, URL?) async -> URL? = { tool, directory in
              let panel = tool.selectionPanel()
              if let directory { panel.directoryURL = directory }
              NSApp.activate()
@@ -60,16 +63,41 @@ final class FileToolsMenu: NSObject, NSWindowDelegate {
              return panel.url
          },
          present: (@MainActor (FileTool.Message) -> Void)? = nil) {
+        favorites = LineCountFavorites(file: favoritesFile)
         self.select = select
         self.present = present
     }
 
     func add(to menu: NSMenu) {
         for tool in FileTool.allCases {
-            let item = menu.addItem(withTitle: tool.title, action: #selector(choose(_:)), keyEquivalent: "")
-            item.target = self
+            let item = menu.addItem(withTitle: tool.title, action: nil, keyEquivalent: "")
             item.representedObject = tool
+            if tool == .count {
+                locations.autoenablesItems = false
+                item.submenu = locations
+                refreshLocations()
+            } else {
+                item.target = self
+                item.action = #selector(choose(_:))
+            }
             items.append(item)
+        }
+    }
+
+    private func refreshLocations() {
+        locations.removeAllItems()
+        let choose = locations.addItem(withTitle: "选择统计位置", action: #selector(choose(_:)), keyEquivalent: "")
+        choose.target = self
+        choose.representedObject = FileTool.count
+        guard !favorites.entries.isEmpty else { return }
+        locations.addItem(.separator())
+        let titles = LineCountFavorite.menuTitles(for: favorites.entries)
+        for entry in favorites.entries {
+            let item = locations.addItem(withTitle: titles[entry.id] ?? entry.url.lastPathComponent,
+                                         action: #selector(openFavorite(_:)), keyEquivalent: "")
+            item.toolTip = entry.url.path
+            item.representedObject = entry.id
+            item.target = self
         }
     }
 
@@ -78,36 +106,99 @@ final class FileToolsMenu: NSObject, NSWindowDelegate {
         run(tool)
     }
 
-    private func run(_ tool: FileTool, from directory: URL? = nil) {
+    @objc private func openFavorite(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID, let entry = favorites.entries.first(where: { $0.id == id }) else { return }
+        run(.count, favorite: entry)
+    }
+
+    private func setBusy(_ value: Bool) {
+        busy = value
+        items.forEach { $0.isEnabled = !value }
+        resultPanel?.setActionsEnabled(!value)
+    }
+
+    private func run(_ tool: FileTool, from directory: URL? = nil, favorite: LineCountFavorite? = nil) {
         guard !busy else { return }
         let item = items.first { $0.representedObject as? FileTool == tool }
-        busy = true
-        items.forEach { $0.isEnabled = false }
-        resultPanel?.setReselectEnabled(false)
-        Task { [self] in
+        setBusy(true)
+        Task {
             defer {
-                busy = false
                 item?.title = tool.title
-                items.forEach { $0.isEnabled = true }
-                resultPanel?.setReselectEnabled(true)
+                setBusy(false)
             }
-            guard let url = await select(tool, directory) else { return }
-            item?.title = tool == .count ? "正在统计文本行数…" : "正在清理 Mac 附加文件…"
-            let message = await Task.detached(priority: .utility) { tool.run(at: url) }.value
-            if let present {
-                present(message)
-            } else {
-                resultPanel?.close()
-                let panel = FileToolResultPanel(message) { [weak self] in
-                    self?.run(tool, from: url.deletingLastPathComponent())
+            let url: URL
+            var resolved: LineCountFavorite.Resolution?
+            if let favorite {
+                do {
+                    let location = try await Task.detached(priority: .utility) { try favorite.resolve() }.value
+                    resolved = location
+                    url = location.url
+                } catch {
+                    show(.init(tool: tool, target: favorite.url, content: .failure(error.localizedDescription)),
+                         favoriteID: favorite.id)
+                    return
                 }
-                resultPanel = panel
-                panel.delegate = self
-                panel.center()
-                NSApp.activate()
-                panel.makeKeyAndOrderFront(nil)
+            } else {
+                guard let selected = await select(tool, directory) else { return }
+                url = selected
             }
+            item?.title = tool == .count ? "正在统计文本行数…" : "正在清理 Mac 附加文件…"
+            let entries = favorites.entries
+            let (message, matched) = await Task.detached(priority: .utility) {
+                let message = tool.run(at: url)
+                let match = tool == .count && favorite == nil ? LineCountFavorite.match(url, in: entries) : nil
+                return (message, match)
+            }.value
+            let location = resolved ?? matched
+            var warning: String?
+            if let location, location.needsUpdate {
+                do {
+                    let updated = try await Task.detached(priority: .utility) {
+                        try LineCountFavorite(url: location.url, id: location.original.id)
+                    }.value
+                    try favorites.store(updated)
+                    refreshLocations()
+                } catch { warning = error.localizedDescription }
+            }
+            show(message, favoriteID: location?.original.id, warning: warning)
         }
+    }
+
+    private func show(_ message: FileTool.Message, favoriteID: UUID?, warning: String? = nil) {
+        if let present { present(message); return }
+        let tool = message.tool, url = message.target
+        var currentID = favoriteID
+        resultPanel?.close()
+        let panel = FileToolResultPanel(message, isFavorite: currentID != nil, toggleFavorite: { [weak self] in
+            guard let self else { throw CancellationError() }
+            currentID = try await self.toggleFavorite(at: url, currentID: currentID)
+            return currentID != nil
+        }) { [weak self] in
+            self?.run(tool, from: url.deletingLastPathComponent())
+        }
+        if let warning { panel.showFavoriteError(warning) }
+        resultPanel = panel
+        panel.delegate = self
+        panel.center()
+        NSApp.activate()
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    private func toggleFavorite(at url: URL, currentID: UUID?) async throws -> UUID? {
+        guard !busy else { throw FileToolError("请稍后重试。") }
+        setBusy(true)
+        defer { setBusy(false) }
+        let nextID: UUID?
+        if let currentID {
+            try favorites.remove(currentID)
+            nextID = nil
+        } else {
+            let entry = try await Task.detached(priority: .utility) { try LineCountFavorite(url: url) }.value
+            try favorites.store(entry)
+            nextID = entry.id
+        }
+        refreshLocations()
+        return nextID
     }
 
     func windowWillClose(_ notification: Notification) {

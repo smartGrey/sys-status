@@ -6,7 +6,7 @@
 
 ## 配置
 
-配置保存在 `~/Library/Application Support/NetRate/`。站点、秒表、环境音、系统状态、音量键和状态栏偏好分别对应 `config.json`、`stopwatch.json`、`hearing.json`、`system-status.json`、`volume-keys.json` 和 `status-bar.json`。
+配置保存在 `~/Library/Application Support/NetRate/`。站点、秒表、环境音、系统状态、音量键和状态栏偏好分别对应 `config.json`、`stopwatch.json`、`hearing.json`、`system-status.json`、`volume-keys.json` 和 `status-bar.json`。文本行数统计的收藏位置保存在 `line-count-favorites.json`。
 
 HTTPS 站点可直接填写 `example.com/health`，TCP 站点分别填写主机和端口。手动修改站点配置后，在探测站点配置窗口选择「配置文件 → 重新读取配置」。
 

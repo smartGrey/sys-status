@@ -18,7 +18,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
     private let systemSleep = SystemSleepMenu()
     private let volumeKeys: VolumeKeyMenu
     private lazy var toast = OperationToast()
-    private let fileTools = FileToolsMenu()
+    private let fileTools: FileToolsMenu
     private var latestSpeed: Speed?
     private var connectivity = ConnectivityState()
     private var isTerminating = false
@@ -30,6 +30,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
                                              })
 
     init(dataDirectory: URL = AppDataFile.directory, defaults: UserDefaults = .standard) {
+        fileTools = FileToolsMenu(favoritesFile: AppDataFile.lineCountFavorites.url(in: dataDirectory))
         preferences = StatusPreferences(url: AppDataFile.preferences.url(in: dataDirectory))
         systemStatus = SystemStatusController(url: AppDataFile.systemStatus.url(in: dataDirectory))
         probes = ProbeController(store: ProbeConfigurationStore(url: AppDataFile.probes.url(in: dataDirectory), defaults: defaults))

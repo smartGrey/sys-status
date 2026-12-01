@@ -82,8 +82,15 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
     var hasManualSize = false
     private let reselectButton = NSButton()
     private let reselect: () -> Void
+    private let favoriteButton = NSButton()
+    private let favoriteError = NSTextField(labelWithString: "收藏保存失败")
+    private let toggleFavorite: () async throws -> Bool
+    private let canAddFavorite: Bool
 
-    init(_ message: FileTool.Message, reselect: @escaping () -> Void) {
+    init(_ message: FileTool.Message, isFavorite: Bool, toggleFavorite: @escaping () async throws -> Bool,
+         reselect: @escaping () -> Void) {
+        self.toggleFavorite = toggleFavorite
+        if case .lines = message.content { canAddFavorite = true } else { canAddFavorite = false }
         self.reselect = reselect
         super.init(contentRect: NSRect(x: 0, y: 0, width: 464, height: 180),
                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -113,10 +120,35 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
         name.toolTip = message.target.path
         let icon = NSImageView()
         let isFile: Bool
-        if case .lines(let count) = message.content { isFile = !count.isDirectory } else { isFile = false }
+        if case .lines(let count) = message.content { isFile = !count.isDirectory }
+        else { isFile = message.tool == .count && !message.target.hasDirectoryPath }
         icon.image = NSImage(systemSymbolName: isFile ? "doc.text" : "folder", accessibilityDescription: nil)
         icon.contentTintColor = .secondaryLabelColor
-        let heading = NSStackView(views: [icon, name, NSView()])
+        let heading = NSStackView(views: [icon, name])
+        heading.alignment = .centerY
+        name.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        heading.setVisibilityPriority(.mustHold, for: name)
+        if canAddFavorite || isFavorite {
+            favoriteButton.isBordered = false
+            favoriteButton.title = ""
+            favoriteButton.imagePosition = .imageOnly
+            favoriteButton.target = self
+            favoriteButton.action = #selector(changeFavorite)
+            favoriteButton.controlSize = .small
+            favoriteButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+            heading.setCustomSpacing(4, after: name)
+            heading.addArrangedSubview(favoriteButton)
+            heading.setVisibilityPriority(.mustHold, for: favoriteButton)
+            favoriteButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 20).isActive = true
+            favoriteButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 18).isActive = true
+            updateFavorite(isFavorite)
+            favoriteError.textColor = .systemRed
+            favoriteError.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            favoriteError.isHidden = true
+            heading.addArrangedSubview(favoriteError)
+        }
+        heading.addArrangedSubview(NSView())
         addRow(heading)
         switch message.content {
         case .lines(let count):
@@ -149,7 +181,40 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
 
     override func cancelOperation(_ sender: Any?) { performClose(sender) }
 
-    func setReselectEnabled(_ enabled: Bool) { reselectButton.isEnabled = enabled }
+    func setActionsEnabled(_ enabled: Bool) {
+        reselectButton.isEnabled = enabled
+        favoriteButton.isEnabled = enabled
+    }
+
+    private func updateFavorite(_ selected: Bool) {
+        let label = selected ? "取消收藏" : "收藏此位置"
+        favoriteButton.image = NSImage(systemSymbolName: selected ? "star.fill" : "star", accessibilityDescription: nil)
+        favoriteButton.contentTintColor = selected ? .systemOrange : .secondaryLabelColor
+        favoriteButton.setAccessibilityLabel(label)
+        favoriteButton.toolTip = label
+        favoriteButton.isHidden = !selected && !canAddFavorite
+    }
+
+    @objc private func changeFavorite() {
+        guard favoriteButton.isEnabled else { return }
+        let feedback = OperationFeedback(screen: screen)
+        favoriteButton.isEnabled = false
+        Task {
+            defer { favoriteButton.isEnabled = true }
+            do {
+                let selected = try await toggleFavorite()
+                updateFavorite(selected)
+                favoriteError.isHidden = true
+                feedback.show(selected ? "已收藏" : "已取消收藏")
+            } catch { showFavoriteError(error.localizedDescription) }
+        }
+    }
+
+    func showFavoriteError(_ reason: String) {
+        favoriteError.toolTip = reason
+        favoriteError.setAccessibilityHelp(reason)
+        favoriteError.isHidden = false
+    }
 
     private func addReselectButton() {
         reselectButton.title = "重新选择"
@@ -160,10 +225,14 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
         reselectButton.action = #selector(chooseAgain)
         reselectButton.sizeToFit()
         let size = reselectButton.frame.size
-        reselectButton.setFrameOrigin(NSPoint(x: 0, y: 2))
+        reselectButton.translatesAutoresizingMaskIntoConstraints = false
         let accessory = NSTitlebarAccessoryViewController()
         accessory.view = NSView(frame: NSRect(x: 0, y: 0, width: size.width + 12, height: size.height + 4))
         accessory.view.addSubview(reselectButton)
+        NSLayoutConstraint.activate([
+            reselectButton.leadingAnchor.constraint(equalTo: accessory.view.leadingAnchor),
+            reselectButton.centerYAnchor.constraint(equalTo: accessory.view.centerYAnchor)
+        ])
         accessory.layoutAttribute = .right
         addTitlebarAccessoryViewController(accessory)
     }

@@ -25,6 +25,8 @@
         "FileToolTests/testMenuActionsSelectionCancellationAndResults()",
         "FileToolTests/testResultPanelSelectionsFromMenu()",
         "HearingIntegrationTests",
+        "LineCountFavoritesTests/testFavoriteThroughResultPanelAndNativeMenu()",
+        "LineCountFavoritesTests/testFavoriteWriteFailureCanBeRetriedInPlace()",
         "ProbeTransportTests",
         "ShortcutTests/testSystemRegistrationIsExclusiveAndCanBeReacquired()",
         "SiteEditorLayoutTests",
