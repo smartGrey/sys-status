@@ -6,9 +6,9 @@ enum VolumeKeyFailure: String, Codable {
 
     var help: String {
         switch self {
-        case .permission: "请在系统设置的隐私与安全中允许「状态栏扩展」使用辅助功能，然后再点一次此项。"
+        case .permission: "在系统设置中允许「状态栏扩展」使用辅助功能后，已勾选设备会自动恢复微调。"
         case .unavailable: "系统未能建立或保留音量键监听。请检查「状态栏扩展」的辅助功能权限，再点一次重试。"
-        case .recovery: "系统反复停用了音量键监听。点此重新启用。"
+        case .recovery: "系统反复停用了音量键监听。点此重试。"
         }
     }
 }

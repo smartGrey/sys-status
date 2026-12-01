@@ -313,6 +313,8 @@ final class SystemStatusTests: XCTestCase {
         try Data(oldDocument.utf8).write(to: url)
         prefs.restore()
         XCTAssertTrue(prefs.showAllSites)
+        XCTAssertTrue(prefs.audioRouteFeedback)
+        prefs.setAudioRouteFeedback(false)
         XCTAssertEqual(prefs.networkDisplay, NetworkDisplaySettings())
         let custom = NetworkDisplaySettings(slowMilliseconds: 1234, minimumSuccessPercent: 0, waitMilliseconds: 0,
                                             slowColor: .violet, successColor: .amber)
@@ -326,10 +328,12 @@ final class SystemStatusTests: XCTestCase {
         reopened.restore()
         XCTAssertEqual(reopened.order, prefs.order)
         XCTAssertTrue(reopened.showAllSites)
+        XCTAssertFalse(reopened.audioRouteFeedback)
         reopened.save([.network])
         prefs.restore()
         XCTAssertTrue(prefs.showAllSites)
         XCTAssertEqual(prefs.order.first, .network)
+        XCTAssertFalse(prefs.audioRouteFeedback)
         XCTAssertEqual(prefs.networkDisplay, custom)
     }
 

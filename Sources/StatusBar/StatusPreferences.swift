@@ -9,10 +9,13 @@ final class StatusPreferences: ObservableObject {
         let order: [String]
         let showAllSites: Bool
         let networkDisplay: NetworkDisplaySettings?
+        let audioRouteFeedback: Bool?
     }
     private(set) var networkDisplay = NetworkDisplaySettings()
     var networkDisplayChanged: ((NetworkDisplaySettings) -> Void)?
     private(set) var showAllSites = false
+    @Published private(set) var audioRouteFeedback = true
+    var audioRouteFeedbackChanged: ((Bool) -> Void)?
     private let url: URL
     private var readError: Error?
     private var window: NSWindow?
@@ -29,6 +32,7 @@ final class StatusPreferences: ObservableObject {
                 identifiers = legacy
                 showAllSites = false
                 networkDisplay = NetworkDisplaySettings()
+                audioRouteFeedback = true
             } else {
                 let document = try decoder.decode(Document.self, from: data)
                 guard document.version == 1 else { throw CocoaError(.coderReadCorrupt) }
@@ -37,6 +41,7 @@ final class StatusPreferences: ObservableObject {
                 networkDisplay = display
                 identifiers = document.order
                 showAllSites = document.showAllSites
+                audioRouteFeedback = document.audioRouteFeedback ?? true
             }
             order = StatusModule.ordered(identifiers.compactMap(StatusModule.init(rawValue:)))
             readError = nil
@@ -44,6 +49,7 @@ final class StatusPreferences: ObservableObject {
         catch { readError = error }
         didChange?(order)
         networkDisplayChanged?(networkDisplay)
+        audioRouteFeedbackChanged?(audioRouteFeedback)
     }
 
     func save(_ next: [StatusModule]) {
@@ -71,11 +77,21 @@ final class StatusPreferences: ObservableObject {
         return true
     }
 
-    private func persist(order: [StatusModule], showAllSites: Bool, networkDisplay: NetworkDisplaySettings) -> Bool {
+    func setAudioRouteFeedback(_ enabled: Bool) {
+        guard enabled != audioRouteFeedback,
+              persist(order: order, showAllSites: showAllSites, networkDisplay: networkDisplay, audioRouteFeedback: enabled)
+        else { return }
+        audioRouteFeedback = enabled
+        audioRouteFeedbackChanged?(enabled)
+    }
+
+    private func persist(order: [StatusModule], showAllSites: Bool, networkDisplay: NetworkDisplaySettings,
+                         audioRouteFeedback: Bool? = nil) -> Bool {
         do {
             if let readError { throw readError }
             try AppDataFile.write(Document(version: 1, order: order.map(\.rawValue), showAllSites: showAllSites,
-                                           networkDisplay: networkDisplay), to: url)
+                                           networkDisplay: networkDisplay,
+                                           audioRouteFeedback: audioRouteFeedback ?? self.audioRouteFeedback), to: url)
             return true
         } catch {
             NSAlert(error: error).runModal()
@@ -123,6 +139,12 @@ struct StatusPreferencesView: View {
                 .padding(.horizontal, 10).frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.background, in: RoundedRectangle(cornerRadius: 6))
             }
+            Divider().padding(.top, 2)
+            Toggle("音频设备切换提示", isOn: Binding(get: { model.audioRouteFeedback },
+                                                  set: model.setAudioRouteFeedback))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }.padding(18).frame(width: 300).allowsWindowActivationEvents()
     }
 }

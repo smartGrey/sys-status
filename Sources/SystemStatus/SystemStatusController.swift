@@ -9,7 +9,8 @@ final class SystemStatusController: NSObject, ObservableObject {
     @Published private(set) var reading = SystemReading()
     @Published private(set) var thermalState: ProcessInfo.ThermalState?
     @Published private(set) var audioNames = AudioDeviceNames()
-    private var audioObserver: DefaultAudioDevices?
+    private let audioDevices: DefaultAudioDevices
+    private var audioObserver: UUID?
     @Published var editing = false {
         didSet {
             if visible, oldValue != editing { presentation?.resizeToSettings() }
@@ -35,9 +36,13 @@ final class SystemStatusController: NSObject, ObservableObject {
         return item
     }()
 
-    init(url: URL) { self.url = url }
+    init(url: URL, audioDevices: DefaultAudioDevices = DefaultAudioDevices()) {
+        self.url = url
+        self.audioDevices = audioDevices
+    }
 
     isolated deinit {
+        if let audioObserver { audioDevices.remove(audioObserver) }
         sampling?.cancel()
         stopObservingPowerPreferences()
         if let source { CFRunLoopSourceInvalidate(source) }
@@ -167,11 +172,16 @@ final class SystemStatusController: NSObject, ObservableObject {
         }
         if next?.audioPanel == true {
             if audioObserver == nil {
-                audioObserver = DefaultAudioDevices { [weak self] names in
+                audioObserver = audioDevices.observe { [weak self] routes in
+                    let names = routes.names
                     if self?.audioNames != names { self?.audioNames = names }
                 }
             }
-        } else if audioObserver != nil { audioObserver = nil; audioNames = AudioDeviceNames() }
+        } else if let audioObserver {
+            audioDevices.remove(audioObserver)
+            self.audioObserver = nil
+            audioNames = AudioDeviceNames()
+        }
     }
 
     @objc nonisolated private func receivedPowerChange() {

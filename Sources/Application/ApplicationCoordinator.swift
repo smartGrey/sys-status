@@ -17,7 +17,16 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
     private let login = LoginItemMenu()
     private let systemSleep = SystemSleepMenu()
     private let volumeKeys: VolumeKeyMenu
+    private let audioDevices = DefaultAudioDevices()
+    private var audioRouteObserver: UUID?
     private lazy var toast = OperationToast()
+    private lazy var audioFeedback = AudioRouteFeedback { [weak self] change in
+        guard let self else { return }
+        if change.output != nil { volumeKeys.refreshForFeedback() }
+        toast.showAudio { [weak self] in
+            change.rows { self?.volumeKeys.feedbackState(for: $0) ?? .unavailable }
+        }
+    }
     private let fileTools: FileToolsMenu
     private var latestSpeed: Speed?
     private var connectivity = ConnectivityState()
@@ -32,7 +41,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
     init(dataDirectory: URL = AppDataFile.directory, defaults: UserDefaults = .standard) {
         fileTools = FileToolsMenu(favoritesFile: AppDataFile.lineCountFavorites.url(in: dataDirectory))
         preferences = StatusPreferences(url: AppDataFile.preferences.url(in: dataDirectory))
-        systemStatus = SystemStatusController(url: AppDataFile.systemStatus.url(in: dataDirectory))
+        systemStatus = SystemStatusController(url: AppDataFile.systemStatus.url(in: dataDirectory), audioDevices: audioDevices)
         probes = ProbeController(store: ProbeConfigurationStore(url: AppDataFile.probes.url(in: dataDirectory), defaults: defaults))
         volumeKeys = VolumeKeyMenu(store: VolumeKeyStore(url: AppDataFile.volumeKeys.url(in: dataDirectory), defaults: defaults))
         stopwatch = StopwatchController(store: StopwatchStore(url: AppDataFile.stopwatch.url(in: dataDirectory)))
@@ -116,8 +125,22 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
         center.addObserver(self, selector: #selector(resetHoverPosition),
                            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         volumeKeys.restore()
+        volumeKeys.feedbackStateChanged = { [weak self] in self?.toast.updateAudio() }
+        preferences.audioRouteFeedbackChanged = { [weak self] enabled in self?.setAudioFeedback(enabled) }
+        setAudioFeedback(preferences.audioRouteFeedback)
         startSampling()
         display(nil)
+    }
+
+    private func setAudioFeedback(_ enabled: Bool) {
+        audioFeedback.setEnabled(enabled)
+        if enabled, audioRouteObserver == nil {
+            audioRouteObserver = audioDevices.observe { [weak self] routes in self?.audioFeedback.receive(routes) }
+        } else if !enabled, let audioRouteObserver {
+            audioDevices.remove(audioRouteObserver)
+            self.audioRouteObserver = nil
+            toast.discardAudio()
+        }
     }
 
     private func connectPanels(to entry: StatusEntry) {
@@ -178,6 +201,8 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
     @objc func startSampling() {
         guard !isTerminating, !samplingActive else { return }
         samplingActive = true
+        audioDevices.refresh()
+        audioFeedback.resume()
         systemStatus.setAwake(true)
         probes.monitor.start()
         for shell in panels.values { shell.start() }
@@ -232,13 +257,18 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
 
     @objc func systemWillSleep() {
         guard samplingActive else { return }
+        audioFeedback.suspend()
+        toast.discardAudio()
         stopwatch.pauseForSystemSleep()
         stopSampling(rememberPins: true)
     }
 
     @objc private func systemWillPowerOff() { stopwatch.pauseForSystemSleep() }
 
-    func applicationDidChangeScreenParameters(_ notification: Notification) { resetHoverPosition() }
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        resetHoverPosition()
+        toast.screensChanged()
+    }
 
     @objc private func resetHoverPosition() {
         panels.values.forEach { $0.resetPosition() }
@@ -261,6 +291,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
         guard !isTerminating else { return .terminateLater }
         isTerminating = true
         OperationFeedback.deliver = nil
+        setAudioFeedback(false)
         toast.hide()
         statusEntry.removeForExit()
         // Runtime cleanup must not resize or repaint the removed status item.

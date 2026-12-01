@@ -85,7 +85,7 @@ final class DeviceRegistry {
         }
     }
     func refresh(force: Bool = false) {
-        let ids: [AudioDeviceID] = Self.array(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices)
+        let ids: [AudioDeviceID] = AudioDeviceProperties.array(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices)
         let currentIDs = Set(ids)
         if active && observedDevices != currentIDs {
             let retained = observations.filter { $0.object == kAudioObjectSystemObject }
@@ -109,11 +109,11 @@ final class DeviceRegistry {
             }
         }
         var next = DeviceCatalog()
-        next.defaultOutputID = Self.value(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice, default: UInt32(0))
+        next.defaultOutputID = AudioDeviceProperties.value(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice, default: UInt32(0))
         for id in ids {
             let device = Self.describe(id)
-            let transport = Self.value(id, kAudioDevicePropertyTransportType, default: UInt32(0))
-            let alive = Self.value(id, kAudioDevicePropertyDeviceIsAlive, default: UInt32(0)) != 0
+            let transport = AudioDeviceProperties.value(id, kAudioDevicePropertyTransportType, default: UInt32(0))
+            let alive = AudioDeviceProperties.value(id, kAudioDevicePropertyDeviceIsAlive, default: UInt32(0)) != 0
             if transport == kAudioDeviceTransportTypeBuiltIn && device.inputChannels > 0 && alive {
                 if next.input == nil || device.key.uid == "BuiltInMicrophoneDevice" { next.input = device }
             }
@@ -131,21 +131,18 @@ final class DeviceRegistry {
         }
     }
     static func describe(_ id: AudioDeviceID) -> AudioDevice {
-        let uid = string(id, kAudioDevicePropertyDeviceUID)
-        let name = string(id, kAudioObjectPropertyName)
-        let transport = value(id, kAudioDevicePropertyTransportType, default: UInt32(0))
-        let input = channels(id, scope: kAudioObjectPropertyScopeInput)
-        let output = channels(id, scope: kAudioObjectPropertyScopeOutput)
-        let alive = value(id, kAudioDevicePropertyDeviceIsAlive, default: UInt32(0)) != 0
-        let rate = value(id, kAudioDevicePropertyNominalSampleRate, default: Double(0))
-        let buffer = value(id, kAudioDevicePropertyBufferFrameSize, default: UInt32(0))
-        let sources: [UInt32] = array(id, kAudioDevicePropertyDataSources, scope: kAudioObjectPropertyScopeOutput)
-        let source: UInt32? = sources.count > 1
-            ? optionalValue(id, kAudioDevicePropertyDataSource, scope: kAudioObjectPropertyScopeOutput, default: UInt32(0))
-            : nil
-        let streams: [AudioStreamID] = array(id, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput)
-        let terminals: [UInt32] = streams.map { value($0, kAudioStreamPropertyTerminalType, default: UInt32(0)) }
-        let jack: UInt32? = optionalValue(id, kAudioDevicePropertyJackIsConnected,
+        let key = AudioDeviceProperties.key(id)
+        let uid = key.uid
+        let name = AudioDeviceProperties.string(id, kAudioObjectPropertyName)
+        let transport = AudioDeviceProperties.value(id, kAudioDevicePropertyTransportType, default: UInt32(0))
+        let input = AudioDeviceProperties.channels(id, scope: kAudioObjectPropertyScopeInput)
+        let output = AudioDeviceProperties.channels(id, scope: kAudioObjectPropertyScopeOutput)
+        let alive = AudioDeviceProperties.value(id, kAudioDevicePropertyDeviceIsAlive, default: UInt32(0)) != 0
+        let rate = AudioDeviceProperties.value(id, kAudioDevicePropertyNominalSampleRate, default: Double(0))
+        let buffer = AudioDeviceProperties.value(id, kAudioDevicePropertyBufferFrameSize, default: UInt32(0))
+        let streams: [AudioStreamID] = AudioDeviceProperties.array(id, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeOutput)
+        let terminals: [UInt32] = streams.map { AudioDeviceProperties.value($0, kAudioStreamPropertyTerminalType, default: UInt32(0)) }
+        let jack: UInt32? = AudioDeviceProperties.optionalValue(id, kAudioDevicePropertyJackIsConnected,
                                          scope: kAudioObjectPropertyScopeOutput, default: UInt32(0))
         let kind: String
         var rejection: String?
@@ -176,48 +173,9 @@ final class DeviceRegistry {
         }
         if !alive { rejection = "设备目前不可用。" }
         if uid.isEmpty { rejection = "设备没有可保存的稳定标识。" }
-        return AudioDevice(id: id, key: DeviceKey(uid: uid, source: source),
+        return AudioDevice(id: id, key: key,
                            name: name.isEmpty ? "未命名设备" : name, kind: kind,
                            inputChannels: input, outputChannels: output,
                            rate: rate, bufferFrames: buffer, rejection: rejection)
-    }
-    private static func address(_ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope) -> AudioObjectPropertyAddress {
-        .init(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
-    }
-    static func optionalValue<T>(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector,
-                                 scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal, default initial: T) -> T? {
-        var a = address(selector, scope)
-        var result = initial
-        var size = UInt32(MemoryLayout<T>.size)
-        let status = withUnsafeMutablePointer(to: &result) {
-            AudioObjectGetPropertyData(id, &a, 0, nil, &size, $0)
-        }
-        return status == noErr ? result : nil
-    }
-    static func value<T>(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector,
-                         scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal, default initial: T) -> T {
-        optionalValue(id, selector, scope: scope, default: initial) ?? initial
-    }
-    static func string(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector) -> String {
-        let result: CFString? = value(id, selector, default: Optional<CFString>.none)
-        return result as String? ?? ""
-    }
-    static func array<T>(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector,
-                         scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> [T] {
-        var a = address(selector, scope), size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(id, &a, 0, nil, &size) == noErr, size > 0 else { return [] }
-        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<T>.alignment)
-        defer { raw.deallocate() }
-        guard AudioObjectGetPropertyData(id, &a, 0, nil, &size, raw) == noErr else { return [] }
-        return Array(UnsafeBufferPointer(start: raw.assumingMemoryBound(to: T.self), count: Int(size) / MemoryLayout<T>.stride))
-    }
-    private static func channels(_ id: AudioObjectID, scope: AudioObjectPropertyScope) -> UInt32 {
-        var a = address(kAudioDevicePropertyStreamConfiguration, scope), size: UInt32 = 0
-        guard AudioObjectGetPropertyDataSize(id, &a, 0, nil, &size) == noErr, size >= MemoryLayout<AudioBufferList>.size else { return 0 }
-        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
-        defer { raw.deallocate() }
-        guard AudioObjectGetPropertyData(id, &a, 0, nil, &size, raw) == noErr else { return 0 }
-        return UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
-            .reduce(0) { $0 + $1.mNumberChannels }
     }
 }

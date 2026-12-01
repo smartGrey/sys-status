@@ -1,10 +1,5 @@
 import Foundation
 
-struct DeviceKey: Codable, Hashable, Sendable {
-    let uid: String
-    let source: UInt32?
-}
-
 struct AllowedDevice: Codable, Identifiable, Equatable, Sendable {
     var key: DeviceKey
     var name: String
