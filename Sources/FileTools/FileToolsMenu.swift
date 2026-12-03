@@ -46,7 +46,7 @@ enum FileTool: CaseIterable, Sendable {
 
 @MainActor
 final class FileToolsMenu: NSObject, NSWindowDelegate {
-    private let select: @MainActor (FileTool, URL?) async -> URL?
+    private let select: @MainActor (FileTool, URL?, NSWindow?, NSScreen?) async -> URL?
     private let present: (@MainActor (FileTool.Message) -> Void)?
     private var resultPanel: FileToolResultPanel?
     private let locations = NSMenu(title: FileTool.count.title)
@@ -55,12 +55,10 @@ final class FileToolsMenu: NSObject, NSWindowDelegate {
     private var busy = false
 
     init(favoritesFile: URL,
-         select: @escaping @MainActor (FileTool, URL?) async -> URL? = { tool, directory in
+         select: @escaping @MainActor (FileTool, URL?, NSWindow?, NSScreen?) async -> URL? = { tool, directory, parent, screen in
              let panel = tool.selectionPanel()
              if let directory { panel.directoryURL = directory }
-             NSApp.activate()
-             guard await panel.begin() == .OK else { return nil }
-             return panel.url
+             return await WindowPresentation.shared.select(panel, from: parent, on: screen)
          },
          present: (@MainActor (FileTool.Message) -> Void)? = nil) {
         favorites = LineCountFavorites(file: favoritesFile)
@@ -103,12 +101,12 @@ final class FileToolsMenu: NSObject, NSWindowDelegate {
 
     @objc private func choose(_ sender: NSMenuItem) {
         guard let tool = sender.representedObject as? FileTool else { return }
-        run(tool)
+        run(tool, screen: OperationFeedback.menu.screen)
     }
 
     @objc private func openFavorite(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? UUID, let entry = favorites.entries.first(where: { $0.id == id }) else { return }
-        run(.count, favorite: entry)
+        run(.count, favorite: entry, screen: OperationFeedback.menu.screen)
     }
 
     private func setBusy(_ value: Bool) {
@@ -117,7 +115,8 @@ final class FileToolsMenu: NSObject, NSWindowDelegate {
         resultPanel?.setActionsEnabled(!value)
     }
 
-    private func run(_ tool: FileTool, from directory: URL? = nil, favorite: LineCountFavorite? = nil) {
+    private func run(_ tool: FileTool, from directory: URL? = nil, favorite: LineCountFavorite? = nil,
+                     screen: NSScreen?, parent: NSWindow? = nil) {
         guard !busy else { return }
         let item = items.first { $0.representedObject as? FileTool == tool }
         setBusy(true)
@@ -135,11 +134,17 @@ final class FileToolsMenu: NSObject, NSWindowDelegate {
                     url = location.url
                 } catch {
                     show(.init(tool: tool, target: favorite.url, content: .failure(error.localizedDescription)),
-                         favoriteID: favorite.id)
+                         favoriteID: favorite.id, on: screen)
                     return
                 }
             } else {
-                guard let selected = await select(tool, directory) else { return }
+                if parent == nil {
+                    // A native menu may still be tracking when its action runs.
+                    await withCheckedContinuation { continuation in
+                        RunLoop.main.perform(inModes: [.default]) { continuation.resume() }
+                    }
+                }
+                guard let selected = await select(tool, directory, parent, screen) else { return }
                 url = selected
             }
             item?.title = tool == .count ? "正在统计文本行数…" : "正在清理 Mac 附加文件…"
@@ -156,32 +161,37 @@ final class FileToolsMenu: NSObject, NSWindowDelegate {
                     let updated = try await Task.detached(priority: .utility) {
                         try LineCountFavorite(url: location.url, id: location.original.id)
                     }.value
-                    try favorites.store(updated)
+                    try favorites.refreshBookmark(updated)
                     refreshLocations()
                 } catch { warning = error.localizedDescription }
             }
-            show(message, favoriteID: location?.original.id, warning: warning)
+            show(message, favoriteID: location?.original.id, warning: warning, on: screen)
         }
     }
 
-    private func show(_ message: FileTool.Message, favoriteID: UUID?, warning: String? = nil) {
+    private func show(_ message: FileTool.Message, favoriteID: UUID?, warning: String? = nil, on screen: NSScreen?) {
         if let present { present(message); return }
         let tool = message.tool, url = message.target
         var currentID = favoriteID
         resultPanel?.close()
-        let panel = FileToolResultPanel(message, isFavorite: currentID != nil, toggleFavorite: { [weak self] in
+        let destination = screen.flatMap { NSScreen.screens.contains($0) ? $0 : nil }
+        let saved = favorites.entries.first { $0.id == currentID }
+        let panel = FileToolResultPanel(message, isFavorite: currentID != nil, screen: destination,
+                                       excludedPaths: Set(saved?.excludedPaths ?? []), saveSelection: { [weak self] paths in
+            guard let self, let currentID else { return }
+            try favorites.setExclusions(paths, for: currentID)
+        }, toggleFavorite: { [weak self] in
             guard let self else { throw CancellationError() }
             currentID = try await self.toggleFavorite(at: url, currentID: currentID)
             return currentID != nil
         }) { [weak self] in
-            self?.run(tool, from: url.deletingLastPathComponent())
+            guard let self, let parent = resultPanel else { return }
+            run(tool, from: url.deletingLastPathComponent(), screen: parent.screen, parent: parent)
         }
         if let warning { panel.showFavoriteError(warning) }
         resultPanel = panel
         panel.delegate = self
-        panel.center()
-        NSApp.activate()
-        panel.makeKeyAndOrderFront(nil)
+        WindowPresentation.shared.show(panel, centeredOn: destination ?? .main)
     }
 
     private func toggleFavorite(at url: URL, currentID: UUID?) async throws -> UUID? {
@@ -193,7 +203,9 @@ final class FileToolsMenu: NSObject, NSWindowDelegate {
             try favorites.remove(currentID)
             nextID = nil
         } else {
-            let entry = try await Task.detached(priority: .utility) { try LineCountFavorite(url: url) }.value
+            let sourcePanel = resultPanel
+            var entry = try await Task.detached(priority: .utility) { try LineCountFavorite(url: url) }.value
+            entry.setExclusions(sourcePanel?.excludedPaths ?? [])
             try favorites.store(entry)
             nextID = entry.id
         }

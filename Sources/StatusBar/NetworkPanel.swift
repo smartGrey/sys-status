@@ -77,7 +77,7 @@ final class NetworkPanel {
         card.probeNow = { [weak self] in self?.probeNow?() }
         card.togglePin = { [weak self] in self?.window?.togglePinned?() }
         card.openDisplaySettings = { [weak self] in self?.showDisplaySettings(from: $0) }
-        card.openSettings = { [weak self] in self?.configure?() }
+        card.openSettings = { [weak self] in self?.configure?(self?.window?.screen) }
         card.toggleSites = { [weak self] value in
             guard let self else { return }
             if setShowAllSites?(value) == true { showAllSites = value }
@@ -86,7 +86,7 @@ final class NetworkPanel {
         card.openSite = { [weak self] id, view in self?.presentSite(id, from: view) }
         return card
     }()
-    var configure: (() -> Void)?
+    var configure: ((NSScreen?) -> Void)?
     var showAllSites = false
     var setShowAllSites: ((Bool) -> Bool)?
     var withSiteMenu: ((String, (NSMenu) -> Void) -> Void)?

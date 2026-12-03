@@ -197,7 +197,7 @@ final class FileToolTests: XCTestCase {
         menu.autoenablesItems = false
         var selection: URL?
         var messages: [FileTool.Message] = []
-        let tools = FileToolsMenu(favoritesFile: try temporaryDirectory().appending(path: "favorites.json"), select: { _, _ in selection }, present: { messages.append($0) })
+        let tools = FileToolsMenu(favoritesFile: try temporaryDirectory().appending(path: "favorites.json"), select: { _, _, _, _ in selection }, present: { messages.append($0) })
         tools.add(to: menu)
         XCTAssertEqual(menu.items.map(\.title), ["统计文本行数", "清理 Mac 附加文件"])
         func click(_ index: Int) async throws {
@@ -237,9 +237,9 @@ final class FileToolTests: XCTestCase {
         let menu = NSMenu()
         menu.autoenablesItems = false
         var selection: URL? = root
-        var pickerRequests: [(FileTool, URL?)] = []
-        let tools = FileToolsMenu(favoritesFile: try temporaryDirectory().appending(path: "favorites.json"), select: { tool, directory in
-            pickerRequests.append((tool, directory))
+        var pickerRequests: [(FileTool, URL?, NSWindow?, NSScreen?)] = []
+        let tools = FileToolsMenu(favoritesFile: try temporaryDirectory().appending(path: "favorites.json"), select: { tool, directory, parent, screen in
+            pickerRequests.append((tool, directory, parent, screen))
             return selection
         })
         tools.add(to: menu)
@@ -347,6 +347,8 @@ final class FileToolTests: XCTestCase {
         try reselect(panel).performClick(nil)
         let cancelled = try await waitForResult()
         XCTAssertTrue(cancelled === panel)
+        XCTAssertTrue(pickerRequests.last?.2 === panel)
+        XCTAssertEqual(pickerRequests.last?.3, panel.screen)
         XCTAssertTrue(hasText("0"))
         XCTAssertEqual(pickerRequests.last?.0, .count)
         XCTAssertEqual(pickerRequests.last?.1, root.deletingLastPathComponent())
@@ -391,6 +393,10 @@ final class FileToolTests: XCTestCase {
             }
         }
 
+        let previousScreen = OperationFeedback.menuScreen
+        defer { OperationFeedback.menuScreen = previousScreen }
+        let sourceScreen = try XCTUnwrap(NSScreen.screens.last)
+        OperationFeedback.menuScreen = sourceScreen
         for (index, tool) in FileTool.allCases.enumerated() {
             if index == 0 { try XCTUnwrap(menu.items[0].submenu).performActionForItem(at: 0) }
             else { menu.performActionForItem(at: index) }
@@ -399,11 +405,26 @@ final class FileToolTests: XCTestCase {
                 XCTFail("The native picker did not open for \(tool.title).")
                 return
             }
+            XCTAssertEqual(panel.screen, sourceScreen)
             XCTAssertEqual(panel.title, tool.title)
             XCTAssertEqual(panel.canChooseFiles, tool == .count)
             panel.cancel(nil)
             try await waitUntil { menu.items[index].isEnabled }
             XCTAssertTrue(menu.items[index].isEnabled)
         }
+
+        let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 464, height: 250),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        parent.isReleasedWhenClosed = false
+        WindowPresentation.shared.show(parent, centeredOn: sourceScreen)
+        defer { parent.close() }
+        let picker = FileTool.count.selectionPanel()
+        let selection = Task { await WindowPresentation.shared.select(picker, from: parent, on: sourceScreen) }
+        try await waitUntil { parent.attachedSheet != nil }
+        XCTAssertNotNil(parent.attachedSheet)
+        picker.cancel(nil)
+        let url = await selection.value
+        XCTAssertNil(url)
+        XCTAssertTrue(parent.isVisible)
     }
 }

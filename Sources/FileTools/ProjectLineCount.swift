@@ -92,11 +92,13 @@ final class LineGroup: NSObject, Sendable {
     let name: String
     let lines: Int
     let children: [LineGroup]
+    let relativePath: String
 
-    init(_ name: String, lines: Int, children: [LineGroup] = []) {
+    init(_ name: String, path: String, lines: Int, children: [LineGroup] = []) {
         self.name = name
         self.lines = lines
         self.children = children
+        self.relativePath = path
     }
 }
 
@@ -125,14 +127,15 @@ struct ProjectLineCount {
             return current
         }
 
-        func addFile(named name: String, lines: Int) {
-            files.append(LineGroup(name, lines: lines))
+        func addFile(named name: String, path: String, lines: Int) {
+            files.append(LineGroup(name, path: path, lines: lines))
         }
 
-        func groups() -> [LineGroup] {
+        func groups(in parent: String = "") -> [LineGroup] {
             let folders = directories.map { name, directory in
-                let children = directory.groups()
-                return LineGroup(name, lines: children.reduce(0) { $0 + $1.lines }, children: children)
+                let path = parent + name + "/"
+                let children = directory.groups(in: path)
+                return LineGroup(name, path: path, lines: children.reduce(0) { $0 + $1.lines }, children: children)
             }
             return (folders + files).sorted(by: ProjectLineCount.byName)
         }
@@ -171,7 +174,7 @@ struct ProjectLineCount {
                   let candidate = ProjectText.candidate(name: String(name), directories: dirs.map { $0.lowercased() }),
                   let handle = try DirectoryFiles.regularFile(at: file, in: parent) else { return }
             if let lines = try TextLines.count(handle, includeHeader: { ProjectText.include(header: $0, candidate: candidate) }) {
-                contents.directory(at: parts.dropLast()).addFile(named: String(name), lines: lines)
+                contents.directory(at: parts.dropLast()).addFile(named: String(name), path: path, lines: lines)
             }
         }
         if repository != nil {

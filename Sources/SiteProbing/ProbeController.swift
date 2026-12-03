@@ -73,12 +73,10 @@ final class ProbeController: NSObject, NSMenuDelegate {
         StatusMenuToggleItem.setHighlight(in: menu, to: nil)
     }
 
-    func configureSites() { _ = presentSiteSettings() }
-
-    private func presentSiteSettings() -> SiteSettingsWindow {
+    func configureSites(on screen: NSScreen? = OperationFeedback.menu.screen) {
         if let siteWindow {
-            siteWindow.present()
-            return siteWindow
+            siteWindow.present(on: screen)
+            return
         }
         let files = SiteSettingsWindow.ConfigurationFile(store: configurationStore, startupError: configurationError) { [weak self] in
             self?.applyConfiguration()
@@ -93,8 +91,7 @@ final class ProbeController: NSObject, NSMenuDelegate {
             try self.saveConfiguration(updated)
         }
         siteWindow = window
-        window.present()
-        return window
+        window.present(on: screen)
     }
 
     @objc private func changeSite(_ sender: NSMenuItem) {
@@ -150,10 +147,9 @@ final class ProbeController: NSObject, NSMenuDelegate {
 
     private func showConfigurationError(_ error: Error, from sender: StatusMenuToggleItem? = nil) {
         (sender ?? moduleSwitch).afterClosingMenu { [self] in
-            NSApp.activate()
             let alert = NSAlert(error: error)
             alert.informativeText = configurationStore.url.path(percentEncoded: false)
-            alert.runModal()
+            WindowPresentation.shared.alert(alert)
         }
     }
 

@@ -6,7 +6,7 @@
 
 ## 配置
 
-配置保存在 `~/Library/Application Support/NetRate/`。站点、秒表、环境音、系统状态、音量键和状态栏偏好分别对应 `config.json`、`stopwatch.json`、`hearing.json`、`system-status.json`、`volume-keys.json` 和 `status-bar.json`。文本行数统计的收藏位置保存在 `line-count-favorites.json`。
+配置保存在 `~/Library/Application Support/NetRate/`。站点、秒表、环境音、系统状态、音量键和状态栏偏好分别对应 `config.json`、`stopwatch.json`、`hearing.json`、`system-status.json`、`volume-keys.json` 和 `status-bar.json`。文本行数统计的收藏位置保存在 `line-count-favorites.json`。收藏目录时会记住当前勾选，之后每次调整都会自动保存。下次统计使用最新行数，新增文件默认勾选。
 
 在「音量键微调」中勾选需要小步长的输出设备。切换输出后自动生效，设备断开后保留选择。
 

@@ -62,7 +62,7 @@ final class SystemStatusController: NSObject, ObservableObject {
     }
     @objc private func toggle() {
         if loadError != nil { restore() }
-        if let loadError { menuItem.afterClosingMenu { NSAlert(error: loadError).runModal() }; return }
+        if let loadError { menuItem.afterClosingMenu { WindowPresentation.shared.alert(NSAlert(error: loadError)) }; return }
         if change({ $0.enabled.toggle() }) {
             OperationFeedback.menu.show(settings.enabled ? "系统状态入口已开启" : "系统状态入口已关闭")
         }
@@ -77,7 +77,7 @@ final class SystemStatusController: NSObject, ObservableObject {
             if let loadError { throw loadError }
             try AppDataFile.write(next, to: url)
         } catch {
-            menuItem.afterClosingMenu { NSAlert(error: error).runModal() }
+            menuItem.afterClosingMenu { WindowPresentation.shared.alert(NSAlert(error: error)) }
             return false
         }
         let enabledChanged = next.enabled != settings.enabled

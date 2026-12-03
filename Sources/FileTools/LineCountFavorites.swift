@@ -3,6 +3,7 @@ import Foundation
 struct LineCountFavorite: Codable, Equatable {
     let id: UUID
     let url: URL
+    private(set) var excludedPaths: [String]?
     private let bookmark: Data
     private static let volumeKeys: Set<URLResourceKey> = [.volumeURLKey, .volumeUUIDStringKey]
 
@@ -10,6 +11,10 @@ struct LineCountFavorite: Codable, Equatable {
         self.id = id
         self.url = url
         bookmark = try url.bookmarkData(options: .withoutImplicitSecurityScope, includingResourceValuesForKeys: Self.volumeKeys)
+    }
+
+    mutating func setExclusions(_ paths: Set<String>) {
+        excludedPaths = paths.isEmpty ? nil : paths.sorted()
     }
 
     struct Resolution {
@@ -93,14 +98,32 @@ struct LineCountFavorites {
         }
     }
 
+    mutating func setExclusions(_ paths: Set<String>, for id: UUID) throws {
+        try update { entries in
+            guard let index = entries.firstIndex(where: { $0.id == id }) else {
+                throw FileToolError("该位置已取消收藏。")
+            }
+            entries[index].setExclusions(paths)
+        }
+    }
+
+    mutating func refreshBookmark(_ entry: LineCountFavorite) throws {
+        try update { entries in
+            guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { return }
+            var refreshed = entry
+            refreshed.setExclusions(Set(entries[index].excludedPaths ?? []))
+            entries[index] = refreshed
+        }
+    }
+
     mutating func remove(_ id: UUID) throws {
         try update { $0.removeAll { $0.id == id } }
     }
 
-    private mutating func update(_ change: (inout [LineCountFavorite]) -> Void) throws {
+    private mutating func update(_ change: (inout [LineCountFavorite]) throws -> Void) throws {
         // A read or write error must not replace the user's existing collection with an empty list.
         var updated = try Self.read(file)
-        change(&updated)
+        try change(&updated)
         try AppDataFile.write(updated, to: file)
         entries = updated
     }

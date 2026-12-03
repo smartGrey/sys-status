@@ -55,7 +55,7 @@ final class StatusPreferences: ObservableObject {
     func save(_ next: [StatusModule]) {
         let next = StatusModule.ordered(next)
         guard next != order else { return }
-        if persist(order: next, showAllSites: showAllSites, networkDisplay: networkDisplay) {
+        if persist(order: next, showAllSites: showAllSites, networkDisplay: networkDisplay, from: window) {
             order = next
             didChange?(next)
         }
@@ -79,14 +79,14 @@ final class StatusPreferences: ObservableObject {
 
     func setAudioRouteFeedback(_ enabled: Bool) {
         guard enabled != audioRouteFeedback,
-              persist(order: order, showAllSites: showAllSites, networkDisplay: networkDisplay, audioRouteFeedback: enabled)
+              persist(order: order, showAllSites: showAllSites, networkDisplay: networkDisplay, audioRouteFeedback: enabled, from: window)
         else { return }
         audioRouteFeedback = enabled
         audioRouteFeedbackChanged?(enabled)
     }
 
     private func persist(order: [StatusModule], showAllSites: Bool, networkDisplay: NetworkDisplaySettings,
-                         audioRouteFeedback: Bool? = nil) -> Bool {
+                         audioRouteFeedback: Bool? = nil, from parent: NSWindow? = nil) -> Bool {
         do {
             if let readError { throw readError }
             try AppDataFile.write(Document(version: 1, order: order.map(\.rawValue), showAllSites: showAllSites,
@@ -94,14 +94,14 @@ final class StatusPreferences: ObservableObject {
                                            audioRouteFeedback: audioRouteFeedback ?? self.audioRouteFeedback), to: url)
             return true
         } catch {
-            NSAlert(error: error).runModal()
+            WindowPresentation.shared.alert(NSAlert(error: error), from: parent)
             return false
         }
     }
 
     @objc func show() {
         if readError != nil { restore() }
-        if let readError { NSAlert(error: readError).runModal(); return }
+        if let readError { WindowPresentation.shared.alert(NSAlert(error: readError)); return }
         if window == nil {
             let view = StatusPreferencesView(model: self)
             let host = NSHostingController(rootView: view)
@@ -112,14 +112,7 @@ final class StatusPreferences: ObservableObject {
             self.window = window
         }
         guard let window else { return }
-        if !window.isVisible, let screen = OperationFeedback.menu.screen {
-            let area = screen.visibleFrame
-            window.collectionBehavior.insert(.moveToActiveSpace)
-            window.setFrameOrigin(NSPoint(x: area.midX-window.frame.width/2, y: area.midY-window.frame.height/2))
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
-        window.collectionBehavior.remove(.moveToActiveSpace)
+        WindowPresentation.shared.show(window, centeredOn: window.isVisible ? nil : OperationFeedback.menu.screen)
     }
 }
 

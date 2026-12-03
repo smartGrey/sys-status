@@ -31,7 +31,7 @@ final class HearingController: NSObject {
 
     @objc private func toggle() {
         do { try setEnabled(menuItem.state != .on) }
-        catch { menuItem.afterClosingMenu { NSAlert(error: error).runModal() } }
+        catch { menuItem.afterClosingMenu { WindowPresentation.shared.alert(NSAlert(error: error)) } }
     }
 
     func setEnabled(_ enabled: Bool) throws {

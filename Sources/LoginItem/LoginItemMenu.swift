@@ -17,7 +17,7 @@ final class LoginItemMenu: NSObject {
 
     init(service: any LoginItemService = SMAppService.mainApp,
          openSettings: @escaping @MainActor () -> Void = SMAppService.openSystemSettingsLoginItems,
-         report: @escaping (Error) -> Void = { NSAlert(error: $0).runModal() }) {
+         report: @escaping (Error) -> Void = { WindowPresentation.shared.alert(NSAlert(error: $0)) }) {
         self.service = service
         self.openSettings = openSettings
         self.report = report

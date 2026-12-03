@@ -68,7 +68,7 @@ final class ConfigurationHelpWindow: NSWindowController, NSWindowDelegate, NSTab
             panel.setFrameTopLeftPoint(NSPoint(x: max(x, area.minX), y: y))
             hasPosition = true
         }
-        panel.makeKeyAndOrderFront(nil)
+        WindowPresentation.shared.show(panel)
     }
 
     func dismiss() {

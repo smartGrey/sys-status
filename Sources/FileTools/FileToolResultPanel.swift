@@ -2,18 +2,24 @@ import AppKit
 
 // The selectable units are leaves: a directory subtotal and its children must never
 // both contribute to the selected total. A zero-line leaf still has a checkbox.
-private struct DirectorySelection {
+struct DirectorySelection {
     let leaves: [LineGroup]
     private var excluded: Set<LineGroup> = []
     private(set) var lines: Int
     var isAll: Bool { excluded.isEmpty }
     var isNone: Bool { excluded.count == leaves.count }
 
-    init(groups: [LineGroup]) {
+    private let unavailableExclusions: Set<String>
+    var excludedPaths: Set<String> { unavailableExclusions.union(excluded.lazy.map(\.relativePath)) }
+
+    init(groups: [LineGroup], restoring paths: Set<String> = [], partial: Bool = false) {
         var files: [LineGroup] = []
         for group in groups { group.forEachLeaf { files.append($0) } }
         leaves = files
-        lines = leaves.reduce(0) { $0 + $1.lines }
+        let restored = Set(files.filter { paths.contains($0.relativePath) })
+        excluded = restored
+        unavailableExclusions = partial ? paths.subtracting(files.lazy.map(\.relativePath)) : []
+        lines = files.reduce(0) { $0 + (restored.contains($1) ? 0 : $1.lines) }
     }
 
     func state(of group: LineGroup) -> NSControl.StateValue {
@@ -86,18 +92,32 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
     private let favoriteError = NSTextField(labelWithString: "收藏保存失败")
     private let toggleFavorite: () async throws -> Bool
     private let canAddFavorite: Bool
+    private let saveSelection: (Set<String>) throws -> Void
+    private let retrySelection = NSButton(title: "重试", target: nil, action: nil)
+    private var isFavorite: Bool
+    var excludedPaths: Set<String> { selection.excludedPaths }
 
-    init(_ message: FileTool.Message, isFavorite: Bool, toggleFavorite: @escaping () async throws -> Bool,
+    init(_ message: FileTool.Message, isFavorite: Bool, screen: NSScreen? = nil,
+         excludedPaths: Set<String>, saveSelection: @escaping (Set<String>) throws -> Void,
+         toggleFavorite: @escaping () async throws -> Bool,
          reselect: @escaping () -> Void) {
+        self.saveSelection = saveSelection
+        self.isFavorite = isFavorite
         self.toggleFavorite = toggleFavorite
         if case .lines = message.content { canAddFavorite = true } else { canAddFavorite = false }
         self.reselect = reselect
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 464, height: 180),
+        var initialFrame = NSRect(x: 0, y: 0, width: 464, height: 180)
+        if let screen {
+            initialFrame.origin = NSPoint(x: screen.visibleFrame.midX - initialFrame.width / 2,
+                                          y: screen.visibleFrame.midY - initialFrame.height / 2)
+        }
+        super.init(contentRect: initialFrame,
                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         title = message.tool.title
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         isFloatingPanel = false
+        collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         addReselectButton()
         body.orientation = .vertical
         body.alignment = .leading
@@ -147,6 +167,11 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
             favoriteError.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
             favoriteError.isHidden = true
             heading.addArrangedSubview(favoriteError)
+            retrySelection.target = self
+            retrySelection.action = #selector(persistSelection)
+            retrySelection.bezelStyle = .accessoryBarAction
+            retrySelection.isHidden = true
+            heading.addArrangedSubview(retrySelection)
         }
         heading.addArrangedSubview(NSView())
         addRow(heading)
@@ -154,7 +179,15 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
         case .lines(let count):
             let label = count.issues.count == 0 ? "总行数" : "已统计行数"
             addMetric(count.lines, unit: "行", label: label)
-            if !count.groups.isEmpty { addDirectoryDetails(count.groups, total: count.lines) }
+            if !count.groups.isEmpty {
+                selection = DirectorySelection(groups: count.groups, restoring: excludedPaths, partial: count.issues.count > 0)
+                addDirectoryDetails(count.groups, total: count.lines)
+            }
+            if isFavorite, count.isDirectory, count.issues.count == 0,
+               !excludedPaths.isEmpty, selection.excludedPaths != excludedPaths {
+                // Drop paths observed to be gone. If recreated later they count as new files.
+                persistSelection()
+            }
             if let reason = count.issues.first { addNote("部分内容未能读取。\n" + reason, warning: true) }
             separator()
             addNote(count.isDirectory
@@ -203,7 +236,9 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
             defer { favoriteButton.isEnabled = true }
             do {
                 let selected = try await toggleFavorite()
+                isFavorite = selected
                 updateFavorite(selected)
+                retrySelection.isHidden = true
                 favoriteError.isHidden = true
                 feedback.show(selected ? "已收藏" : "已取消收藏")
             } catch { showFavoriteError(error.localizedDescription) }
@@ -287,7 +322,6 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
 
     private func addDirectoryDetails(_ entries: [LineGroup], total: Int) {
         groups = entries
-        selection = DirectorySelection(groups: entries)
         disclosure.title = "目录详情"
         disclosure.isBordered = false
         disclosure.setButtonType(.toggle)
@@ -381,6 +415,7 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
     @objc private func changeAll(_ sender: NSButton) {
         selection.setAll(sender === selectAll)
         refreshSelection()
+        persistSelection()
     }
 
     @objc private func checkDirectory(_ sender: NSButton) {
@@ -392,6 +427,19 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
     private func toggleGroup(_ group: LineGroup) {
         selection.toggle(group)
         refreshSelection()
+        persistSelection()
+    }
+
+    @objc private func persistSelection() {
+        guard isFavorite else { return }
+        do {
+            try saveSelection(excludedPaths)
+            if !retrySelection.isHidden { favoriteError.isHidden = true }
+            retrySelection.isHidden = true
+        } catch {
+            showFavoriteError(error.localizedDescription)
+            retrySelection.isHidden = false
+        }
     }
 
     private func refreshSelection() {

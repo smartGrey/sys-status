@@ -108,7 +108,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
         preferences.restore()
         networkPanel.showAllSites = preferences.showAllSites
         networkPanel.setShowAllSites = { [weak preferences] in preferences?.setShowAllSites($0) ?? false }
-        networkPanel.configure = { [weak probes] in probes?.configureSites() }
+        networkPanel.configure = { [weak probes] in probes?.configureSites(on: $0) }
         networkPanel.withSiteMenu = { [weak probes] id, present in
             probes?.withSiteMenu(id: id, present: present)
         }

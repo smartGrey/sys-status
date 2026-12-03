@@ -280,8 +280,7 @@ final class StopwatchController {
         alert.messageText = title
         alert.informativeText = "\(error.localizedDescription)\n\(store.url.path(percentEncoded: false))"
         menuItem.afterClosingMenu {
-            NSApp.activate()
-            alert.runModal()
+            WindowPresentation.shared.alert(alert)
         }
     }
 }

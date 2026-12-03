@@ -53,8 +53,7 @@ enum SystemSleep {
         alert.informativeText = "请在「系统设置 → 通用 → 登录项与扩展」中允许睡眠助手。批准后，再点一次菜单里的「禁用系统睡眠」。"
         alert.addButton(withTitle: "打开系统设置")
         alert.addButton(withTitle: "取消").keyEquivalent = "\u{1b}"
-        NSApp.activate()
-        if alert.runModal() == .alertFirstButtonReturn { SMAppService.openSystemSettingsLoginItems() }
+        if WindowPresentation.shared.run(alert) == .alertFirstButtonReturn { SMAppService.openSystemSettingsLoginItems() }
     }
 }
 
@@ -79,8 +78,7 @@ final class SystemSleepMenu {
              let alert = NSAlert()
              alert.messageText = notice.title
              alert.informativeText = notice.detail
-             NSApp.activate()
-             alert.runModal()
+             WindowPresentation.shared.alert(alert)
          }) {
         self.read = read
         self.write = write

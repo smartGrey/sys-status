@@ -165,10 +165,9 @@ final class SiteSettingsWindow: NSWindowController, NSWindowDelegate, NSTableVie
 
     required init?(coder: NSCoder) { nil }
 
-    func present() {
-        NSApp.activate()
-        showWindow(nil)
-        window?.makeKeyAndOrderFront(nil)
+    func present(on screen: NSScreen?) {
+        guard let window else { return }
+        WindowPresentation.shared.show(window, centeredOn: window.isVisible ? nil : screen)
     }
 
     func syncMenu(_ config: ProbeConfiguration) {

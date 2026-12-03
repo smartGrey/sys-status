@@ -71,7 +71,7 @@ final class AudioRouteFeedbackTests: XCTestCase {
         let primary = try XCTUnwrap(NSScreen.screens.first)
         let toast = OperationToast()
         defer { toast.hide() }
-        let key = NSApp.keyWindow
+        let key = NSApplication.shared.keyWindow
         var state: VolumeKeyFeedbackState = .starting
         let output = DefaultAudioRoute(id: 4, key: .init(uid: "long", source: nil),
                                        name: String(repeating: "外置蓝牙音频设备", count: 9))
