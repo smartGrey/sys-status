@@ -5,6 +5,7 @@ import Carbon
 @MainActor
 final class StatusMenuToggleItem: NSMenuItem {
     private(set) var menuHighlighted = false
+    var dismissCommandPanel: (() -> Bool)?
 
     static func make(title: String, action: Selector?) -> StatusMenuToggleItem {
         let item = StatusMenuToggleItem(title: title, action: action, keyEquivalent: "")
@@ -26,12 +27,16 @@ final class StatusMenuToggleItem: NSMenuItem {
     }
 
     @discardableResult
-    fileprivate func activate() -> Bool {
+    func activate() -> Bool {
         guard isEnabled, let action, let target else { return false }
         return NSApp.sendAction(action, to: target, from: self)
     }
 
     func afterClosingMenu(_ present: @escaping @MainActor () -> Void) {
+        if dismissCommandPanel?() == true {
+            present()
+            return
+        }
         guard view?.window != nil, var root = menu else {
             present()
             return

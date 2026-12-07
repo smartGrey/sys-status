@@ -15,7 +15,22 @@ final class MenuInteractionTests: XCTestCase {
         }
     }
 
-    func testPrimaryDismissalClickSwitchesDirectlyToEachPanel() throws {
+    func testSubmenuCrossingProtectionRequiresMotionTowardItsEdge() {
+        let parent = CGRect(x: 200, y: 100, width: 200, height: 300)
+        let child = CGRect(x: 398, y: 240, width: 180, height: 70)
+        let previous = CGPoint(x: 295, y: 300)
+        XCTAssertTrue(StatusPanelGeometry.isHeadingIntoSubmenu(from: previous, to: CGPoint(x: 370, y: 265),
+                                                              parent: parent, submenu: child))
+        for point in [CGPoint(x: 278, y: 290), CGPoint(x: 295, y: 270), CGPoint(x: 377, y: 324)] {
+            XCTAssertFalse(StatusPanelGeometry.isHeadingIntoSubmenu(from: previous, to: point,
+                                                                   parent: parent, submenu: child))
+        }
+        let left = CGRect(x: 22, y: 240, width: 180, height: 70)
+        XCTAssertTrue(StatusPanelGeometry.isHeadingIntoSubmenu(from: CGPoint(x: 310, y: 300),
+                                                              to: CGPoint(x: 225, y: 265), parent: parent, submenu: left))
+    }
+
+    func testPrimaryClickSwitchesDirectlyToEachPanel() throws {
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.screens.first)
         let entry = StatusEntry()
@@ -31,7 +46,7 @@ final class MenuInteractionTests: XCTestCase {
         let frame = CGRect(x: 100, y: 800, width: entry.item.length, height: 24)
         for part in [StatusEntry.Region.stopwatch, .system, .hearing, .network] {
             let region = try XCTUnwrap(entry.region(part, of: frame))
-            entry.handOffMenuClick(at: CGPoint(x: region.midX, y: region.midY), in: frame, on: screen)
+            entry.primaryClick(at: CGPoint(x: region.midX, y: region.midY), in: frame, on: screen)
             if #available(macOS 27.0, *) {
                 entry.statusItemDidEndExpandedInterfaceSession(entry.item, animated: true)
             }
@@ -40,11 +55,183 @@ final class MenuInteractionTests: XCTestCase {
         XCTAssertEqual(closed, [.stopwatch, .system, .hearing])
         XCTAssertFalse(entry.isOpeningMenu)
         let network = entry.networkRegion(of: frame)
-        entry.handOffMenuClick(at: CGPoint(x: network.midX, y: network.midY), in: frame, on: screen)
+        entry.primaryClick(at: CGPoint(x: network.midX, y: network.midY), in: frame, on: screen)
         XCTAssertFalse(entry.isOpeningMenu)
         XCTAssertEqual(opened.last, .network)
         entry.removeForExit()
         XCTAssertFalse(entry.isOpeningMenu)
+    }
+
+    func testModuleToggleResizesOpenCommandPanelAndSupportsKeyboard() throws {
+        let app = NSApplication.shared
+        let menu = NSMenu()
+        let entry = StatusEntry()
+        defer { entry.removeForExit() }
+        let target = CommandTarget(entry: entry)
+        let toggle = StatusMenuToggleItem.make(title: "系统状态", action: #selector(CommandTarget.toggle(_:)))
+        toggle.target = target
+        menu.addItem(toggle)
+        menu.addItem(.separator())
+        let command = menu.addItem(withTitle: "偏好设置", action: #selector(CommandTarget.open), keyEquivalent: ",")
+        command.target = target
+        entry.installMenu(menu)
+        let screen = try XCTUnwrap(NSScreen.main)
+        let area = screen.visibleFrame
+        entry.showMainMenu(at: NSRect(x: area.midX, y: area.maxY, width: 40, height: 20), on: screen)
+        let panel = try XCTUnwrap(app.windows.compactMap { $0 as? StatusCommandPanel }.first(where: \.isVisible))
+        defer { entry.dismissMainMenu() }
+        let root = try XCTUnwrap(panel.contentView)
+        let button = try XCTUnwrap(view(root) { (row: NSButton) in row.title == toggle.title })
+        let originalWidth = entry.item.length
+        let frame = panel.frame
+        XCTAssertEqual(panel.screen, screen)
+        XCTAssertTrue(entry.isOpeningMenu)
+        XCTAssertTrue(button.accessibilityPerformPress())
+        XCTAssertEqual(entry.enabledModules, [.network, .system])
+        XCTAssertGreaterThan(entry.item.length, originalWidth)
+        XCTAssertEqual(button.accessibilityValue() as? Int, 1)
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(panel.frame, frame)
+        XCTAssertNil(entry.item.menu)
+
+        func key(_ code: UInt16, _ characters: String) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: panel.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+            panel.keyDown(with: event)
+        }
+        try key(49, " ") // Space
+        XCTAssertEqual(entry.enabledModules, [.network])
+        XCTAssertEqual(entry.item.length, originalWidth)
+        XCTAssertEqual(button.accessibilityValue() as? Int, 0)
+        XCTAssertTrue(panel.isVisible)
+        try key(125, "\u{f701}") // Down
+        try key(36, "\r") // Return
+        XCTAssertTrue(target.opened)
+        XCTAssertFalse(target.wasMenuOpenWhenCommandRan)
+        XCTAssertFalse(entry.isOpeningMenu)
+        XCTAssertFalse(panel.isVisible)
+    }
+
+    func testHoverOpensSubmenuAndKeepsItOpenAcrossTheWindowBoundary() async throws {
+        let app = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main)
+        let entry = StatusEntry()
+        defer { entry.removeForExit() }
+        let target = CommandTarget(entry: entry)
+        let menu = NSMenu()
+        let devices = NSMenu(title: "音量键微调")
+        let switchItem = StatusMenuToggleItem.make(title: "内置扬声器", action: #selector(CommandTarget.toggle(_:)))
+        switchItem.target = target
+        devices.addItem(switchItem)
+        devices.addItem(withTitle: "耳机", action: nil, keyEquivalent: "").isEnabled = false
+        menu.addItem(withTitle: devices.title, action: nil, keyEquivalent: "").submenu = devices
+        let files = NSMenu(title: "统计文本行数")
+        files.addItem(withTitle: "选择统计位置", action: #selector(CommandTarget.open), keyEquivalent: "").target = target
+        menu.addItem(withTitle: files.title, action: nil, keyEquivalent: "").submenu = files
+        entry.installMenu(menu)
+        let area = screen.visibleFrame
+        entry.showMainMenu(at: NSRect(x: area.maxX - 40, y: area.maxY, width: 40, height: 20), on: screen)
+        let panel = try XCTUnwrap(app.windows.compactMap { $0 as? StatusCommandPanel }.first(where: \.isVisible))
+
+        func button(_ title: String, in window: NSWindow) throws -> NSButton {
+            try XCTUnwrap(view(try XCTUnwrap(window.contentView)) { (row: NSButton) in row.title == title })
+        }
+        func hover(_ button: NSButton) throws {
+            let window = try XCTUnwrap(button.window)
+            let point = window.convertPoint(toScreen: button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil))
+            panel.trackPointer(at: point)
+        }
+        func visibleChild() -> NSWindow? { panel.childWindows?.first(where: \.isVisible) }
+
+        let volumeRow = try button(devices.title, in: panel)
+        let countRow = try button(files.title, in: panel)
+        try hover(volumeRow)
+        XCTAssertNotNil(visibleChild(), "A submenu should open on the first hover event")
+        let child = try XCTUnwrap(visibleChild())
+        XCTAssertLessThan(child.frame.minX, panel.frame.minX)
+        XCTAssertTrue(area.contains(child.frame))
+        XCTAssertTrue(panel.isKeyWindow)
+        XCTAssertTrue(volumeRow.isAccessibilityExpanded())
+
+        // Crossing another parent row briefly must leave the current submenu reachable.
+        let towardChild = countRow.convert(CGPoint(x: countRow.bounds.minX + 8, y: countRow.bounds.midY), to: nil)
+        panel.trackPointer(at: panel.convertPoint(toScreen: towardChild))
+        XCTAssertTrue(visibleChild() === child)
+        let device = try button(switchItem.title, in: child)
+        try hover(device)
+        try await Task.sleep(for: .milliseconds(275))
+        XCTAssertTrue(visibleChild() === child)
+        XCTAssertTrue(device.accessibilityPerformPress())
+        XCTAssertEqual(switchItem.state, .on)
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertTrue(child.isVisible)
+
+        let left = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: panel.windowNumber, context: nil, characters: "\u{f702}",
+            charactersIgnoringModifiers: "\u{f702}", isARepeat: false, keyCode: 123))
+        panel.keyDown(with: left)
+        XCTAssertNil(visibleChild())
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertFalse(volumeRow.isAccessibilityExpanded())
+
+        try hover(countRow)
+        let count = try XCTUnwrap(visibleChild())
+        XCTAssertTrue(try button("选择统计位置", in: count).accessibilityPerformPress())
+        XCTAssertTrue(target.opened)
+        XCTAssertFalse(target.wasMenuOpenWhenCommandRan)
+        XCTAssertFalse(entry.isOpeningMenu)
+        XCTAssertFalse(count.isVisible)
+    }
+
+    func testWheelKeepsFittingMenusStillAndReachesOverflowingItems() async throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main)
+        let menu = NSMenu()
+        let short = NSMenu(title: "短菜单")
+        short.addItem(withTitle: "选择统计位置", action: nil, keyEquivalent: "")
+        menu.addItem(withTitle: short.title, action: nil, keyEquivalent: "").submenu = short
+        let long = NSMenu(title: "长菜单")
+        for index in 1...Int(screen.visibleFrame.height / 24) + 10 {
+            long.addItem(withTitle: "收藏 \(index)", action: nil, keyEquivalent: "")
+        }
+        menu.addItem(withTitle: long.title, action: nil, keyEquivalent: "").submenu = long
+        let panel = StatusCommandPanel(menu: menu)
+        defer { panel.hide() }
+        let area = screen.visibleFrame
+        panel.present(under: NSRect(x: area.midX, y: area.maxY, width: 30, height: 18), on: screen)
+
+        func scrollView(in window: NSWindow) throws -> NSScrollView {
+            try XCTUnwrap(view(try XCTUnwrap(window.contentView)) { (_: NSScrollView) in true })
+        }
+        func open(_ title: String) throws -> NSWindow {
+            let row = try XCTUnwrap(view(try XCTUnwrap(panel.contentView)) { (button: NSButton) in button.title == title })
+            XCTAssertTrue(row.accessibilityPerformPress())
+            return try XCTUnwrap(panel.childWindows?.first(where: \.isVisible))
+        }
+        func wheel(_ delta: Int32) throws -> NSEvent {
+            let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                                             wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0))
+            return try XCTUnwrap(NSEvent(cgEvent: event))
+        }
+        let down = try wheel(-100)
+        let up = try wheel(100)
+        for window in [panel, try open(short.title)] {
+            let scroll = try scrollView(in: window)
+            let origin = scroll.contentView.bounds.origin
+            XCTAssertFalse(scroll.hasVerticalScroller)
+            XCTAssertEqual(scroll.verticalScrollElasticity, .none)
+            XCTAssertEqual(scroll.horizontalScrollElasticity, .none)
+            scroll.scrollWheel(with: down)
+            scroll.scrollWheel(with: up)
+            XCTAssertEqual(scroll.contentView.bounds.origin, origin)
+        }
+
+        let overflowing = try scrollView(in: open(long.title))
+        XCTAssertTrue(overflowing.hasVerticalScroller)
+        let origin = overflowing.contentView.bounds.origin
+        overflowing.scrollWheel(with: down)
+        try await waitUntil { overflowing.contentView.bounds.minY > origin.y }
     }
 
     func testSubmenuToggleUpdatesTheExistingRowsAndSavedState() throws {
@@ -84,7 +271,7 @@ final class MenuInteractionTests: XCTestCase {
         XCTAssertEqual(controller.menuItem.title, "网络状况")
     }
 
-    func testMenuHighlightMovesSeparatelyFromCheckedState() throws {
+    func testMenuHighlightMovesSeparatelyFromCheckedState() {
         let checked = StatusMenuToggleItem.make(title: "低频", action: nil)
         let other = StatusMenuToggleItem.make(title: "均衡", action: nil)
         let menu = NSMenu()
@@ -93,18 +280,37 @@ final class MenuInteractionTests: XCTestCase {
         menu.addItem(other)
         let separator = NSMenuItem.separator()
         menu.addItem(separator)
-        let coordinator = ApplicationCoordinator(dataDirectory: try temporaryDirectory(), defaults: try isolatedDefaults())
-        coordinator.menu(menu, willHighlight: checked)
+        StatusMenuToggleItem.setHighlight(in: menu, to: checked)
         XCTAssertTrue(checked.menuHighlighted)
-        coordinator.menu(menu, willHighlight: other)
+        StatusMenuToggleItem.setHighlight(in: menu, to: other)
         XCTAssertFalse(checked.menuHighlighted)
         XCTAssertTrue(other.menuHighlighted)
         XCTAssertEqual(checked.state, .on)
         XCTAssertEqual(other.state, .off)
-        coordinator.menu(menu, willHighlight: separator)
+        StatusMenuToggleItem.setHighlight(in: menu, to: separator)
         XCTAssertFalse(other.menuHighlighted)
-        coordinator.menu(menu, willHighlight: other)
-        coordinator.menuDidClose(menu)
+        StatusMenuToggleItem.setHighlight(in: menu, to: other)
+        StatusMenuToggleItem.setHighlight(in: menu, to: nil)
         XCTAssertFalse(other.menuHighlighted)
+    }
+}
+
+@MainActor
+private final class CommandTarget: NSObject {
+    let entry: StatusEntry
+    var opened = false
+    var wasMenuOpenWhenCommandRan = false
+
+    init(entry: StatusEntry) { self.entry = entry }
+
+    @objc func toggle(_ item: NSMenuItem) {
+        let enabled = item.state == .off
+        item.state = enabled ? .on : .off
+        entry.updateSystem(enabled ? SystemStatusFace(reading: SystemReading(), metrics: [.battery]) : nil)
+    }
+
+    @objc func open() {
+        opened = true
+        wasMenuOpenWhenCommandRan = entry.isOpeningMenu
     }
 }

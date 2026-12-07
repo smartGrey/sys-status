@@ -1,7 +1,7 @@
 import AppKit
 
 @MainActor
-final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
     private(set) lazy var statusEntry = StatusEntry()
     let stopwatch: StopwatchController
     private let preferences: StatusPreferences
@@ -70,11 +70,10 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
         connectShortcuts()
         let menu = NSMenu()
         menu.autoenablesItems = false
-        menu.delegate = self
-        entry.onMainMenuTrackingChanged = { [weak self] tracking in
+        entry.onMainMenuVisibilityChanged = { [weak self] open in
             guard let self else { return }
-            panels.values.forEach { $0.setMenuOpen(tracking) }
-            if tracking {
+            panels.values.forEach { $0.setMenuOpen(open) }
+            if open {
                 systemSleep.refresh()
                 login.refresh()
             }
@@ -234,12 +233,14 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
     private func handlePointer(_ event: NSEvent, global: Bool) {
         guard !networkPanel.ownsSiteMenuEvent(event) else { return }
         if global, statusEntry.handlePanelStatusClick(event) { return }
+        if statusEntry.handleMenuPointer(event) { return }
         let pointer = NSEvent.mouseLocation
         for shell in panels.values { shell.handle(event, at: pointer) }
     }
 
     private func stopSampling(rememberPins: Bool = false) {
         samplingActive = false
+        statusEntry.dismissMainMenu()
         systemStatus.setAwake(false)
         for token in [localPointer, globalPointer].compactMap({ $0 }) { NSEvent.removeMonitor(token) }
         localPointer = nil
@@ -271,15 +272,8 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate, NSMenuDeleg
     }
 
     @objc private func resetHoverPosition() {
+        statusEntry.dismissMainMenu()
         panels.values.forEach { $0.resetPosition() }
-    }
-
-    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
-        StatusMenuToggleItem.setHighlight(in: menu, to: item)
-    }
-
-    func menuDidClose(_ menu: NSMenu) {
-        StatusMenuToggleItem.setHighlight(in: menu, to: nil)
     }
 
     @objc private func quitApp() {

@@ -23,18 +23,16 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
     private var watch: StopwatchStatusFace?
     private var focusTransition: StopwatchStatusFace.FocusTransition?
     private var focusTimer: Timer?
-    private var menu: NSMenu?
-    private var trackingMenu = false
-    private var trackingMenuOnAnotherScreen = false
+    private var commandPanel: StatusCommandPanel?
+    private var menuOpen = false
+    private var menuOnAnotherScreen = false
     private var pendingMenuOpen: UUID?
-    private var menuDismissalClick: NSEvent?
-    private var panelAfterMenu: Region?
     private var visiblePanel: Region?
     private var panelVisible: Bool { visiblePanel != nil }
     private var switchingPanels = false
     private var removed = false
     var onLayoutChange: (() -> Void)?
-    var onMainMenuTrackingChanged: ((Bool) -> Void)?
+    var onMainMenuVisibilityChanged: ((Bool) -> Void)?
     var onClosePanel: ((Region) -> Void)?
     var onTogglePanel: ((Region, NSRect, NSScreen) -> Void)?
 
@@ -81,10 +79,12 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         updateAccessibility()
         if oldWidth != totalWidth { layoutChanged() }
     }
-    var isOpeningMenu: Bool { pendingMenuOpen != nil || trackingMenu }
+    var isOpeningMenu: Bool { pendingMenuOpen != nil || menuOpen }
 
     func installMenu(_ menu: NSMenu) {
-        self.menu = menu
+        let panel = StatusCommandPanel(menu: menu)
+        panel.dismiss = { [weak self] in self?.dismissMainMenu() }
+        commandPanel = panel
         configureInput()
     }
 
@@ -92,9 +92,8 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         guard !removed else { return }
         removed = true
         pendingMenuOpen = nil
-        panelAfterMenu = nil
         finishFocusTransition()
-        if trackingMenu { menu?.cancelTrackingWithoutAnimation() }
+        dismissMainMenu()
         NSStatusBar.system.removeStatusItem(item)
     }
 
@@ -298,12 +297,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
             }
             return NSAccessibilityCustomAction(name: name) { [weak self] in
                 guard let self, let (frame, screen) = location(at: nil) else { return false }
-                if trackingMenu {
-                    panelAfterMenu = part
-                    menu?.cancelTrackingWithoutAnimation()
-                } else if visiblePanel != part {
-                    showPanel(part, at: frame, on: screen)
-                }
+                if visiblePanel != part { showPanel(part, at: frame, on: screen) }
                 return true
             }
         } + [NSAccessibilityCustomAction(name: "打开总菜单") { [weak self] in
@@ -346,7 +340,8 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
             // System items can shift on a crowded display. Use the actual click
             // as the anchor if the projected button does not cover it.
             let frame = StatusPanelGeometry.menuAnchor(at: point, replica: replica, visibleFrame: screen.visibleFrame)
-            scheduleMainMenu(at: frame, on: screen)
+            if menuOpen { dismissMainMenu() }
+            else { scheduleMainMenu(at: frame, on: screen) }
         } else if let (frame, screen) = location(at: point) {
             primaryClick(at: point, in: frame, on: screen)
         }
@@ -386,7 +381,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
 
     private func synchronizeHighlight() {
         guard !removed else { return }
-        let open = panelVisible || (trackingMenu && !trackingMenuOnAnotherScreen)
+        let open = panelVisible || (menuOpen && !menuOnAnotherScreen)
         if open != usesNativeHighlight {
             usesNativeHighlight = open
             draw()
@@ -398,73 +393,50 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
             // Momentary button tracking clears its pressed appearance on mouse-up.
             DispatchQueue.main.async { [weak self] in
                 guard let self, !removed else { return }
-                item.button?.highlight(panelVisible || (trackingMenu && !trackingMenuOnAnotherScreen))
+                item.button?.highlight(panelVisible || (menuOpen && !menuOnAnotherScreen))
             }
         }
     }
 
-    private func showMainMenu(at frame: NSRect, on screen: NSScreen) {
-        guard let menu, !removed, !trackingMenu, NSScreen.screens.contains(screen) else { return }
+    func showMainMenu(at frame: NSRect, on screen: NSScreen) {
+        guard let commandPanel, !removed, !menuOpen, NSScreen.screens.contains(screen) else { return }
         pendingMenuOpen = nil
-        trackingMenu = true
+        menuOpen = true
         OperationFeedback.menuScreen = screen
-        trackingMenuOnAnotherScreen = buttonLocation()?.screen != screen
+        menuOnAnotherScreen = buttonLocation()?.screen != screen
         if let visiblePanel { onClosePanel?(visiblePanel) }
-        // AppKit can request the menu independently of the tracking loop.
-        onMainMenuTrackingChanged?(true)
+        // Leave the system status-item session before showing the independent window.
+        if #available(macOS 27.0, *) { item.expandedInterfaceSession?.cancel() }
+        onMainMenuVisibilityChanged?(true)
         synchronizeHighlight()
-        let start = ProcessInfo.processInfo.systemUptime
-        // WindowServer can consume a click on the status item and return from
-        // native tracking without an NSApp.currentEvent.
-        let clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-            MainActor.assumeIsolated { self?.menuDismissalClick = event }
-        }
-        // Keep the menu reachable from the status item for VoiceOver during tracking.
-        item.menu = menu
-        let selected: Bool
-        if #available(macOS 27.0, *), !trackingMenuOnAnotherScreen, let button = item.button {
-            // The native button owns the menu's tracking and selected appearance
-            // even when the click did not start an expanded interface session.
-            button.performClick(nil)
-            // The native call returns no selection result. A handoff still
-            // requires a primary click inside an enabled region.
-            selected = false
-        } else {
-            // A secondary click can arrive from a replica without moving the
-            // AppKit button to that display. Screen coordinates anchor the same
-            // NSMenu to the clicked replica.
-            let origin = NSPoint(x: frame.minX, y: min(frame.minY, screen.visibleFrame.maxY))
-            selected = menu.popUp(positioning: nil, at: origin, in: nil)
-        }
-        let dismissalPoint = [NSApp.currentEvent, menuDismissalClick].lazy.compactMap { event -> NSPoint? in
-            guard let event, event.timestamp >= start else { return nil }
-            return Self.primaryClickPoint(of: event)
-        }.first
-        if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
-        menuDismissalClick = nil
-        item.menu = nil
-        let trackedAnotherScreen = trackingMenuOnAnotherScreen
-        trackingMenu = false
-        trackingMenuOnAnotherScreen = false
-        onMainMenuTrackingChanged?(false)
-        guard !removed else { return }
-        // NSMenu consumes the dismissal click. Its terminating mouse event still
-        // identifies the actual location; the live pointer alone could also be
-        // over the status item when Esc or a menu command closed the menu.
-        if let part = panelAfterMenu {
-            panelAfterMenu = nil
-            if visiblePanel != part { showPanel(part, at: frame, on: screen) }
-        } else if !selected, let point = dismissalPoint,
-                  let (buttonFrame, destination) = location(at: point),
-                  containsButton(at: point) || (trackedAnotherScreen && destination == screen && frame.contains(point)) {
-            handOffMenuClick(at: point, in: buttonFrame, on: destination)
-        }
-        synchronizeHighlight()
+        commandPanel.present(under: frame, on: screen)
     }
 
-    func handOffMenuClick(at point: NSPoint, in frame: NSRect, on screen: NSScreen) {
-        guard !removed, !enabledModules.isEmpty else { return }
-        primaryClick(at: point, in: frame, on: screen)
+    func dismissMainMenu() {
+        pendingMenuOpen = nil
+        guard menuOpen else { return }
+        menuOpen = false
+        menuOnAnotherScreen = false
+        commandPanel?.hide()
+        onMainMenuVisibilityChanged?(false)
+        if !switchingPanels { synchronizeHighlight() }
+    }
+
+    func handleMenuPointer(_ event: NSEvent) -> Bool {
+        guard menuOpen, let commandPanel else { return false }
+        // Sample the position carried by this event, which can differ from the live cursor.
+        let point: NSPoint
+        if let location = event.cgEvent?.location, let primary = NSScreen.screens.first {
+            point = NSPoint(x: location.x, y: primary.frame.maxY - location.y)
+        } else {
+            point = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
+        }
+        switch event.type {
+        case .mouseMoved: commandPanel.trackPointer(at: point)
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown: commandPanel.dismissForClick(at: point)
+        default: break
+        }
+        return true
     }
 
     private static func primaryClickPoint(of event: NSEvent) -> NSPoint? {
@@ -474,15 +446,15 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         return NSPoint(x: point.x, y: primary.frame.maxY - point.y)
     }
 
-    private func primaryClick(at point: NSPoint, in frame: NSRect, on screen: NSScreen) {
+    func primaryClick(at point: NSPoint, in frame: NSRect, on screen: NSScreen) {
         guard let part = target(at: point, in: frame) else { scheduleMainMenu(at: frame, on: screen); return }
         showPanel(part, at: frame, on: screen)
     }
 
     private func showPanel(_ part: Region, at frame: NSRect, on screen: NSScreen) {
         guard let anchor = region(part, of: frame) else { return }
-        pendingMenuOpen = nil
         switchingPanels = true
+        dismissMainMenu()
         if let visiblePanel, visiblePanel != part { onClosePanel?(visiblePanel) }
         onTogglePanel?(part, anchor, screen)
         switchingPanels = false
@@ -511,10 +483,8 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
 @available(macOS 27.0, *)
 extension StatusEntry: @preconcurrency NSStatusItemExpandedInterfaceDelegate {
     func statusItem(_ statusItem: NSStatusItem, didBegin session: NSStatusItemExpandedInterfaceSession) {
-        // A panel opened by a native menu dismissal may precede its first
-        // expanded session. Route the initiating click even when a panel is visible.
-        guard !trackingMenu,
-              let (frame, screen) = location(at: NSEvent.mouseLocation) else { return }
+        // Route the initiating click even when another panel is visible.
+        guard let (frame, screen) = location(at: NSEvent.mouseLocation) else { return }
         let event = NSApp.currentEvent
         let openedBySecondaryClick = NSEvent.modifierFlags.contains(.control) ||
             event?.type == .rightMouseDown || event?.type == .rightMouseUp
@@ -522,11 +492,11 @@ extension StatusEntry: @preconcurrency NSStatusItemExpandedInterfaceDelegate {
         if !openedBySecondaryClick, let part {
             showPanel(part, at: frame, on: screen)
         } else {
-            // Allow AppKit to finish establishing the session before entering
-            // the native menu's synchronous tracking loop.
+            // Allow AppKit to finish delivering the expanded-session callback.
             DispatchQueue.main.async { [weak self] in
                 guard let self, item.expandedInterfaceSession === session else { return }
-                showMainMenu(at: frame, on: screen)
+                if menuOpen { dismissMainMenu() }
+                else { showMainMenu(at: frame, on: screen) }
             }
         }
     }

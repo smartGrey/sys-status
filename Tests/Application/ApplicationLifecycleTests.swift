@@ -32,7 +32,7 @@ final class ApplicationLifecycleTests: XCTestCase {
         // AppKit can prepare the main menu while a different menu is tracking.
         menu.delegate?.menuWillOpen?(menu)
         XCTAssertTrue(panel.isVisible)
-        let trackingChanged = try XCTUnwrap(entry.onMainMenuTrackingChanged)
+        let trackingChanged = try XCTUnwrap(entry.onMainMenuVisibilityChanged)
         trackingChanged(true)
         XCTAssertFalse(panel.isVisible)
         trackingChanged(false)

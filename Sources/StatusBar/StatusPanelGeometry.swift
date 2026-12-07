@@ -19,6 +19,35 @@ enum StatusPanelGeometry {
                       y: top - height, width: width, height: height)
     }
 
+    static func submenuFrame(size: CGSize, beside row: CGRect, parent: CGRect, within screen: CGRect) -> CGRect {
+        let right = parent.maxX - 2
+        let left = parent.minX + 2
+        let rightSpace = max(0, screen.maxX - right)
+        let leftSpace = max(0, left - screen.minX)
+        let openRight = size.width <= rightSpace || (size.width > leftSpace && rightSpace >= leftSpace)
+        let sideSpace = openRight ? rightSpace : leftSpace
+        let width = min(size.width, screen.width, max(160, sideSpace))
+        let x = openRight ? right : left - width
+        let height = min(size.height, screen.height)
+        return CGRect(x: min(max(x, screen.minX), screen.maxX - width),
+                      y: min(max(row.maxY + 5 - height, screen.minY), screen.maxY - height),
+                      width: width, height: height)
+    }
+
+    static func isHeadingIntoSubmenu(from previous: CGPoint, to point: CGPoint,
+                                     parent: CGRect, submenu: CGRect) -> Bool {
+        let opensRight = submenu.midX > parent.midX
+        let direction: CGFloat = opensRight ? 1 : -1
+        let edge = opensRight ? submenu.minX : submenu.maxX
+        let distance = (edge - previous.x) * direction
+        let progress = (point.x - previous.x) * direction
+        guard progress > 0, progress <= distance else { return false }
+        let fraction = progress / distance
+        let bottom = previous.y + (submenu.minY - 8 - previous.y) * fraction
+        let top = previous.y + (submenu.maxY + 8 - previous.y) * fraction
+        return point.y >= bottom && point.y <= top
+    }
+
     static func pinnedFrame(size: CGSize, previous: CGRect, within screen: CGRect) -> CGRect {
         let width = min(size.width, screen.width)
         let height = min(size.height, screen.height)
