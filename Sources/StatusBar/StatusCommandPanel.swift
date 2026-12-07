@@ -376,6 +376,8 @@ private final class CommandRow: NSButton {
     let item: NSMenuItem
     private weak var panel: StatusCommandPanel?
     private let menuFont = NSFont.menuFont(ofSize: 0)
+    private var showsStateColumn: Bool { item.menu?.showsStateColumn ?? true }
+    private var titleInset: CGFloat { showsStateColumn ? 27 : 9 }
     var selected = false { didSet { needsDisplay = true } }
     private var shortcut: String {
         guard !item.keyEquivalent.isEmpty else { return "" }
@@ -386,7 +388,7 @@ private final class CommandRow: NSButton {
     }
     var preferredWidth: CGFloat {
         ceil((title as NSString).size(withAttributes: [.font: menuFont]).width)
-            + max(18, ceil((shortcut as NSString).size(withAttributes: [.font: menuFont]).width) + 12) + 34
+            + max(18, ceil((shortcut as NSString).size(withAttributes: [.font: menuFont]).width) + 12) + titleInset + 7
     }
 
     init(item: NSMenuItem, panel: StatusCommandPanel) {
@@ -444,9 +446,11 @@ private final class CommandRow: NSButton {
         (suffix as NSString).draw(at: NSPoint(x: bounds.maxX - 9 - suffixSize.width, y: y), withAttributes: attributes)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
-        (title as NSString).draw(in: NSRect(x: 27, y: y, width: max(0, bounds.width - 44 - suffixSize.width), height: bounds.height - y),
+        (title as NSString).draw(in: NSRect(x: titleInset, y: y, width: max(0, bounds.width - titleInset - 17 - suffixSize.width), height: bounds.height - y),
                                  withAttributes: attributes.merging([.paragraphStyle: paragraph]) { _, next in next })
-        let mark = item.state == .on ? "✓" : item.state == .mixed ? "−" : ""
-        (mark as NSString).draw(at: NSPoint(x: 9, y: y), withAttributes: attributes)
+        if showsStateColumn, item.state != .off {
+            let mark = item.state == .on ? "✓" : "−"
+            (mark as NSString).draw(at: NSPoint(x: 9, y: y), withAttributes: attributes)
+        }
     }
 }

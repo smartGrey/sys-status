@@ -24,7 +24,7 @@ final class LineCountFavoritesTests: XCTestCase {
         XCTAssertEqual(DirectorySelection(groups: [filled], restoring: exclusions).state(of: filled), .on)
     }
 
-    func testUnlimitedOrderedCollectionAndShortestDistinctTitles() throws {
+    @MainActor func testUnlimitedOrderedCollectionAndShortestDistinctTitles() throws {
         let root = try temporaryDirectory()
         let storeFile = root.appending(path: "favorites.json")
         var favorites = LineCountFavorites(file: storeFile)
@@ -45,6 +45,11 @@ final class LineCountFavoritesTests: XCTestCase {
         let titles = LineCountFavorite.menuTitles(for: entries)
         XCTAssertEqual(entries.map { titles[$0.id] }, ["README.md — one/docs", "README.md — two/docs",
             "README.md — other", "资料", "项目甲", "项目乙", "项目丙"])
+        let tools = FileToolsMenu(favoritesFile: storeFile)
+        let menu = NSMenu()
+        tools.add(to: menu)
+        let locations = try XCTUnwrap(menu.items.first?.submenu)
+        XCTAssertEqual(locations.items.dropFirst(2).map(\.title), entries.compactMap { titles[$0.id] })
         try favorites.remove(entries[0].id)
         try favorites.store(entries[0])
         XCTAssertEqual(LineCountFavorites(file: storeFile).entries, Array(entries.dropFirst()) + [entries[0]])
@@ -108,6 +113,8 @@ final class LineCountFavoritesTests: XCTestCase {
         XCTAssertTrue(locations.items[1].isSeparatorItem)
         XCTAssertEqual(locations.items[2].title, "原名")
         let savedID = try XCTUnwrap(locations.items[2].representedObject as? UUID)
+        let visibleLocations = try XCTUnwrap(panel.locationChoices).items.dropFirst()
+        XCTAssertEqual(visibleLocations.map(\.title), ["选择统计位置"])
 
         XCTAssertEqual(LineCountFavorites(file: store).entries.first?.excludedPaths, ["a.swift"])
 
@@ -143,7 +150,7 @@ final class LineCountFavoritesTests: XCTestCase {
         XCTAssertEqual(LineCountFavorites(file: store).entries.first?.excludedPaths, ["Tests/a.swift", "a.swift"])
 
         content.layoutSubtreeIfNeeded()
-        let longName = try XCTUnwrap(view(content) { (t: NSTextField) in t.stringValue == moved.lastPathComponent })
+        let longName = try XCTUnwrap(view(content) { (t: NSPopUpButton) in t.item(at: 0)?.title == moved.lastPathComponent })
         let savedStar = try star(panel, "取消收藏")
         let frame = savedStar.convert(savedStar.bounds, to: content)
         XCTAssertGreaterThan(frame.width, 10)

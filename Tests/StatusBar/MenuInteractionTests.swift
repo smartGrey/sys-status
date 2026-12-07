@@ -234,6 +234,32 @@ final class MenuInteractionTests: XCTestCase {
         try await waitUntil { overflowing.contentView.bounds.minY > origin.y }
     }
 
+    func testStatelessMenuCanOmitTheStateColumn() throws {
+        _ = NSApplication.shared
+        let screen = try XCTUnwrap(NSScreen.main)
+        let area = screen.visibleFrame
+        let anchor = NSRect(x: area.midX, y: area.maxY, width: 30, height: 18)
+        let title = String(repeating: "W", count: 19)
+        let actions = NSMenu()
+        actions.showsStateColumn = false
+        actions.addItem(withTitle: title, action: nil, keyEquivalent: "")
+        let actionPanel = StatusCommandPanel(menu: actions)
+        actionPanel.present(under: anchor, on: screen)
+        let actionWidth = actionPanel.frame.width
+        actionPanel.hide()
+
+        let toggles = NSMenu()
+        let toggle = StatusMenuToggleItem.make(title: title, action: nil)
+        toggles.addItem(toggle)
+        let togglePanel = StatusCommandPanel(menu: toggles)
+        defer { togglePanel.hide() }
+        togglePanel.present(under: anchor, on: screen)
+        let toggleWidth = togglePanel.frame.width
+        XCTAssertGreaterThan(toggleWidth, actionWidth)
+        toggle.state = .on
+        XCTAssertEqual(togglePanel.frame.width, toggleWidth)
+    }
+
     func testSubmenuToggleUpdatesTheExistingRowsAndSavedState() throws {
         _ = NSApplication.shared
         let directory = try temporaryDirectory()

@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-private enum ProjectText {
+enum ProjectText {
     static let excludedDirs: Set<String> = [
         "node_modules", "bower_components", "vendor", "pods", "carthage", "deriveddata", "build", "dist",
         "out", "target", "obj", "coverage", "venv", "__pycache__", "__macosx", "generated",
@@ -52,7 +52,15 @@ private enum ProjectText {
         Set(string.split(whereSeparator: \.isWhitespace).map(String.init))
     }
 
-    enum Candidate { case recognized, inspectShebang }
+    enum Candidate: Hashable { case recognized, inspectShebang }
+
+    static func candidate(for path: String, under prefix: [String] = []) -> Candidate? {
+        let parts = path.split(separator: "/")
+        guard let name = parts.last else { return nil }
+        let directories = prefix + parts.dropLast().map(String.init)
+        guard !directories.contains(where: skipDirectory) else { return nil }
+        return candidate(name: String(name), directories: directories.map { $0.lowercased() })
+    }
 
     static func candidate(name: String, directories: [String]) -> Candidate? {
         let name = name.lowercased()
@@ -106,6 +114,7 @@ struct ProjectLineCount {
     var lines = 0
     var issues = FileIssues()
     let isDirectory: Bool
+    private(set) var repositoryRoot: URL?
     private(set) var groups: [LineGroup] = []
 
     private final class DirectoryContents {
@@ -160,20 +169,19 @@ struct ProjectLineCount {
 
         var result = Self(isDirectory: true)
         let contents = DirectoryContents()
-        let repository = repositoryRoot(for: url)
+        let repository = containingRepository(for: url)
+        result.repositoryRoot = repository
         let context = repository.map { Array(url.pathComponents.dropFirst($0.pathComponents.count)) }
             ?? [url.lastPathComponent]
         func addDirectory(_ path: String) {
             _ = contents.directory(at: path.split(separator: "/")[...])
         }
         func add(_ parent: Int32, file: String, path: String) throws {
-            let parts = path.split(separator: "/")
-            guard let name = parts.last else { return }
-            let dirs = context + parts.dropLast().map(String.init)
-            guard !dirs.contains(where: ProjectText.skipDirectory),
-                  let candidate = ProjectText.candidate(name: String(name), directories: dirs.map { $0.lowercased() }),
+            guard let candidate = ProjectText.candidate(for: path, under: context),
                   let handle = try DirectoryFiles.regularFile(at: file, in: parent) else { return }
             if let lines = try TextLines.count(handle, includeHeader: { ProjectText.include(header: $0, candidate: candidate) }) {
+                let parts = path.split(separator: "/")
+                guard let name = parts.last else { return }
                 contents.directory(at: parts.dropLast()).addFile(named: String(name), path: path, lines: lines)
             }
         }
@@ -201,7 +209,7 @@ struct ProjectLineCount {
         return result
     }
 
-    private static func repositoryRoot(for url: URL) -> URL? {
+    private static func containingRepository(for url: URL) -> URL? {
         var current = url.standardizedFileURL
         while current.path != "/" {
             if FileManager.default.fileExists(atPath: current.appendingPathComponent(".git").path) { return current }

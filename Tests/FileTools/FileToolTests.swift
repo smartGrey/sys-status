@@ -255,6 +255,13 @@ final class FileToolTests: XCTestCase {
             try XCTUnwrap(panel.titlebarAccessoryViewControllers.flatMap { descendants($0.view) }
                 .compactMap { $0 as? NSButton }.first { $0.title == "重新选择" })
         }
+        func chooseLocation(_ panel: FileToolResultPanel) throws {
+            let menu = try XCTUnwrap(descendants(try XCTUnwrap(panel.contentView)).compactMap { $0 as? NSPopUpButton }
+                .compactMap(\.menu).first { $0.item(withTitle: "选择统计位置") != nil })
+            XCTAssertEqual(menu.items.dropFirst().map(\.title), ["选择统计位置"])
+            XCTAssertFalse(menu.showsStateColumn)
+            menu.performActionForItem(at: menu.indexOfItem(withTitle: "选择统计位置"))
+        }
         try XCTUnwrap(menu.items[0].submenu).performActionForItem(at: 0)
         let panel = try await waitForResult()
         let content = try XCTUnwrap(panel.contentView)
@@ -263,11 +270,17 @@ final class FileToolTests: XCTestCase {
             let chrome = try XCTUnwrap(panel.contentView?.superview)
             chrome.layoutSubtreeIfNeeded()
             let title = try XCTUnwrap(view(chrome) { (label: NSTextField) in label.stringValue == panel.title })
-            let button = try reselect(panel)
-            XCTAssertGreaterThanOrEqual(button.frame.width, button.intrinsicContentSize.width)
             let center = (panel.contentLayoutRect.maxY + panel.frame.height) / 2
-            let widgets = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap(panel.standardWindowButton)
-            for element in widgets + [title as NSView, button] {
+            var widgets: [NSView] = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
+                .compactMap(panel.standardWindowButton)
+            if panel.title == FileTool.clean.title {
+                let button = try reselect(panel)
+                XCTAssertGreaterThanOrEqual(button.frame.width, button.intrinsicContentSize.width)
+                widgets.append(button)
+            } else {
+                XCTAssertTrue(panel.titlebarAccessoryViewControllers.isEmpty)
+            }
+            for element in widgets + [title] {
                 XCTAssertEqual(element.convert(element.bounds, to: nil).midY, center, accuracy: 0.5)
             }
         }
@@ -344,7 +357,7 @@ final class FileToolTests: XCTestCase {
         XCTAssertEqual(content.bounds.size, newSize)
         try button("取消全选").performClick(nil)
         selection = nil
-        try reselect(panel).performClick(nil)
+        try chooseLocation(panel)
         let cancelled = try await waitForResult()
         XCTAssertTrue(cancelled === panel)
         XCTAssertTrue(pickerRequests.last?.2 === panel)
@@ -353,7 +366,7 @@ final class FileToolTests: XCTestCase {
         XCTAssertEqual(pickerRequests.last?.0, .count)
         XCTAssertEqual(pickerRequests.last?.1, root.deletingLastPathComponent())
         selection = root
-        try reselect(panel).performClick(nil)
+        try chooseLocation(panel)
         let next = try await waitForResult()
         XCTAssertFalse(panel.isVisible)
         let nextViews = descendants(try XCTUnwrap(next.contentView))

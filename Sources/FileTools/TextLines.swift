@@ -28,7 +28,11 @@ enum TextLines {
 
     // nil means binary or deliberately excluded. Only a small header is decoded.
     static func count(_ file: FileHandle, includeHeader: ((String) -> Bool)? = nil) throws -> Int? {
-        var chunk = try file.read(upToCount: 8192) ?? Data()
+        try count(read: { try file.read(upToCount: $0) ?? Data() }, includeHeader: includeHeader)
+    }
+
+    static func count(read: (Int) throws -> Data, includeHeader: ((String) -> Bool)? = nil) throws -> Int? {
+        var chunk = try read(8192)
         let format = Format(chunk)
         if chunk.starts(with: "%PDF-".utf8) || chunk.starts(with: "bplist00".utf8) { return nil }
         if let includeHeader, !includeHeader(format.header(chunk)) { return nil }
@@ -71,7 +75,7 @@ enum TextLines {
             guard isText else { return nil }
             if end < chunk.count { carry = Data(chunk[end...]) }
             offset = 0
-            chunk = try file.read(upToCount: 64 * 1024) ?? Data()
+            chunk = try read(64 * 1024)
         }
         guard carry.isEmpty else { return nil }
         return lines + (hasTrailingText ? 1 : 0)
