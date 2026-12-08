@@ -200,6 +200,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
     @objc func startSampling() {
         guard !isTerminating, !samplingActive else { return }
         samplingActive = true
+        WindowPresentation.shared.startObservingInteractions()
         audioDevices.refresh()
         audioFeedback.resume()
         systemStatus.setAwake(true)
@@ -240,6 +241,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
 
     private func stopSampling(rememberPins: Bool = false) {
         samplingActive = false
+        WindowPresentation.shared.stopObservingInteractions()
         statusEntry.dismissMainMenu()
         systemStatus.setAwake(false)
         for token in [localPointer, globalPointer].compactMap({ $0 }) { NSEvent.removeMonitor(token) }

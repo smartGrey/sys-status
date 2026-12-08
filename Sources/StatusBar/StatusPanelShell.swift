@@ -211,6 +211,7 @@ final class StatusPanelShell {
         opened = true
         show(under: rect, within: screen.visibleFrame)
         guard let panel, panel.isVisible else { opened = false; return }
+        WindowPresentation.shared.track(panel)
         panel.level = .statusBar
         panel.makeKeyAndOrderFront(nil)
         openedChanged?(true)
@@ -222,6 +223,7 @@ final class StatusPanelShell {
         cancelPresentation()
         opened = true
         panel.level = .statusBar
+        WindowPresentation.shared.track(panel)
         panel.makeKeyAndOrderFront(nil)
         openedChanged?(true)
     }
@@ -252,6 +254,7 @@ final class StatusPanelShell {
         guard !isPinned, let panel, panel.isVisible else { return }
         cancelDismissal()
         panel.isMovable = true
+        WindowPresentation.shared.track(panel)
         panel.level = .statusBar
         if opened { opened = false; openedChanged?(false) }
         panel.pinChanged?(true)
@@ -305,6 +308,7 @@ final class StatusPanelShell {
         cancelPresentation()
         cancelDismissal()
         guard anchor != nil else { return }
+        if let panel { WindowPresentation.shared.untrack(panel) }
         if opened { opened = false; openedChanged?(false) }
         panel?.isMovable = false
         panel?.pinChanged?(false)

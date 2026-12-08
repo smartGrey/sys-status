@@ -8,26 +8,42 @@ struct GitLineTrend: Sendable {
         let branches: [String]
     }
 
+    struct Edits: Equatable, Sendable {
+        var added: Int
+        var removed: Int
+        var delta: Int { added - removed }
+    }
+
     struct Point: Sendable {
+        let id: String
+        let author: String
+        let subject: String
         let date: Date
         let lines: Int
-        let delta: Int?
+        let edits: Edits?
+        var delta: Int? { edits?.delta }
     }
 
     private struct Commit {
         let id: String
+        let author: String
+        let subject: String
         let date: Date
+
+        func point(lines: Int, edits: Edits?) -> Point {
+            Point(id: id, author: author, subject: subject, date: date, lines: lines, edits: edits)
+        }
     }
 
     private struct Blob: Hashable {
         let id: String
         let candidate: ProjectText.Candidate
 
-        init?(mode: Substring, id: Substring, path: Data) throws {
+        init?(mode: String, id: String, path: Data) throws {
             guard mode.hasPrefix("100") else { return nil }
             guard let path = String(data: path, encoding: .utf8) else { throw unavailable }
             guard let candidate = ProjectText.candidate(for: path) else { return nil }
-            self.id = String(id)
+            self.id = id
             self.candidate = candidate
         }
     }
@@ -36,13 +52,14 @@ struct GitLineTrend: Sendable {
     private static let batchSize = 100
     private let root: URL
     let branch: String
+    let commitLinks: GitCommitLinks?
     let commitCount: Int?
     let isShallow: Bool
     private(set) var points: [Point] = [] // Newest first, following first parents.
     private(set) var isIncomplete = false
     private var next: String?
     private var nextTotal: Int?
-    private var counts: [Blob: Int] = [:]
+    private var counts: [Blob: TextLines.Measurement] = [:]
 
     static func inspect(_ root: URL) throws -> Repository {
         let git = GitTrendCommands(root: root)
@@ -70,7 +87,8 @@ struct GitLineTrend: Sendable {
         let shallow = try git.run(["rev-parse", "--is-shallow-repository"])
         let total = count.ok ? Int(String(decoding: count.data, as: UTF8.self).trimmingCharacters(in: .newlines)) : nil
         let isShallow = String(decoding: shallow.data, as: UTF8.self).trimmingCharacters(in: .newlines) == "true"
-        var trend = Self(root: repository.root, branch: branch, commitCount: total, isShallow: isShallow, next: head)
+        let links = try git.commitLinks(for: branch)
+        var trend = Self(root: repository.root, branch: branch, commitLinks: links, commitCount: total, isShallow: isShallow, next: head)
         while trend.next != nil {
             do { try trend.readBatch() }
             catch {
@@ -88,12 +106,15 @@ struct GitLineTrend: Sendable {
         guard let start = next else { return }
         let git = GitTrendCommands(root: root)
         let log = try git.run(["log", "--first-parent", "--max-count=\(Self.batchSize + 1)", "--no-color",
-                               "--no-notes", "--no-show-signature", "-z", "--format=%H%x09%ct",
+                               "--no-notes", "--no-show-signature", "--encoding=UTF-8", "-z", "--format=%H%x00%ct%x00%an%x00%s",
                                "--end-of-options", start, "--"])
-        let commits = log.data.split(separator: 0).compactMap { record -> Commit? in
-            let fields = String(decoding: record, as: UTF8.self).split(separator: "\t")
-            guard fields.count == 2, let time = Int64(fields[1]) else { return nil }
-            return Commit(id: String(fields[0]), date: Date(timeIntervalSince1970: TimeInterval(time)))
+        var fields = log.data.split(separator: 0, omittingEmptySubsequences: false).dropLast().makeIterator()
+        var commits: [Commit] = []
+        while let id = fields.next() {
+            guard let timestamp = fields.next(), let time = Int64(String(decoding: timestamp, as: UTF8.self)),
+                  let author = fields.next(), let subject = fields.next() else { throw Self.unavailable }
+            commits.append(Commit(id: String(decoding: id, as: UTF8.self), author: String(decoding: author, as: UTF8.self),
+                                  subject: String(decoding: subject, as: UTF8.self), date: Date(timeIntervalSince1970: Double(time))))
         }
         guard commits.first?.id == start else { throw Self.unavailable }
 
@@ -111,35 +132,20 @@ struct GitLineTrend: Sendable {
                 guard let tab = record.firstIndex(of: 9) else { throw Self.unavailable }
                 let fields = String(decoding: record[..<tab], as: UTF8.self).split(separator: " ")
                 guard fields.count == 3 else { throw Self.unavailable }
-                total += try count(mode: fields[0], id: fields[2], path: record[(tab + 1)...], using: reader)
+                let blob = try Blob(mode: String(fields[0]), id: String(fields[2]), path: record[(tab + 1)...])
+                total += try measurement(of: blob, using: reader).lines
             }
         }
 
         let pairs = zip(commits, commits.dropFirst()).map { ($0.id, $1.id) }
-        let diffArguments = ["diff-tree", "-r", "--raw", "-z", "--no-color", "--no-abbrev", "--no-renames", "--no-ext-diff",
-                             "--no-textconv", "--always"]
-        var differences: [String: [Data]] = [:]
-        var batchOK = true
-        if !pairs.isEmpty {
+        let diffArguments = ["diff-tree", "-r", "--raw", "--numstat", "-z", "--no-color", "--no-abbrev",
+                             "--find-renames", "--no-ext-diff", "--no-textconv", "--always", "--stdin"]
+        func differences(_ pairs: [(String, String)]) throws -> [String: [GitTrendChange]]? {
             let input = Data(pairs.map { "\($0.0) \($0.1)\n" }.joined().utf8)
-            let diff = try git.run(diffArguments + ["--stdin"], input: input)
-            batchOK = diff.ok
-            if batchOK {
-                var child: String?
-                var records = diff.data.split(separator: 0).makeIterator()
-                while let record = records.next() {
-                    if record.first == 58 {
-                        guard let child, let path = records.next() else { throw Self.unavailable }
-                        differences[child, default: []].append(record)
-                        differences[child, default: []].append(path)
-                    } else {
-                        let id = String(decoding: record, as: UTF8.self)
-                        child = id
-                        differences[id] = []
-                    }
-                }
-            }
+            let diff = try git.run(diffArguments, input: input)
+            return diff.ok ? try GitTrendChange.batches(diff.data) : nil
         }
+        let batch = pairs.isEmpty ? [:] : try differences(pairs)
 
         next = nil
         nextTotal = nil
@@ -151,37 +157,26 @@ struct GitLineTrend: Sendable {
                 let headers = object.data.split(separator: 10, omittingEmptySubsequences: false)
                     .prefix(while: { !$0.isEmpty })
                 let isRoot = log.ok && object.ok && !headers.contains { $0.starts(with: "parent ".utf8) }
-                points.append(Point(date: commit.date, lines: total, delta: isRoot ? total : nil))
+                points.append(commit.point(lines: total, edits: isRoot ? Edits(added: total, removed: 0) : nil))
                 isIncomplete = !isRoot
                 return
             }
             do {
-                let records: [Data]
-                if batchOK {
-                    guard let changes = differences[commit.id] else { throw Self.unavailable }
-                    records = changes
-                } else {
-                    // A missing tree in a partial clone must not discard the preceding valid pages.
-                    let diff = try git.run(diffArguments + ["--no-commit-id", pairs[index].1, commit.id])
-                    guard diff.ok else { throw Self.unavailable }
-                    records = diff.data.split(separator: 0)
-                }
-                var delta = 0
-                var changes = records.makeIterator()
-                while let header = changes.next() {
+                // A missing tree must not discard the preceding valid commits.
+                guard let changes = try (batch ?? differences([pairs[index]]))?[commit.id] else { throw Self.unavailable }
+                var edits = Edits(added: 0, removed: 0)
+                for change in changes {
                     try Task.checkCancellation()
-                    let fields = String(decoding: header, as: UTF8.self).dropFirst().split(separator: " ")
-                    guard header.first == 58, fields.count == 5, let path = changes.next() else { throw Self.unavailable }
-                    let old = try count(mode: fields[0], id: fields[2], path: path, using: reader)
-                    let new = try count(mode: fields[1], id: fields[3], path: path, using: reader)
-                    delta += new - old
+                    let file = try fileEdits(change, using: reader)
+                    edits.added += file.added
+                    edits.removed += file.removed
                 }
-                guard total >= delta else { throw Self.unavailable }
-                points.append(Point(date: commit.date, lines: total, delta: delta))
-                total -= delta
+                guard total >= edits.delta else { throw Self.unavailable }
+                points.append(commit.point(lines: total, edits: edits))
+                total -= edits.delta
             } catch {
                 try Task.checkCancellation()
-                points.append(Point(date: commit.date, lines: total, delta: nil))
+                points.append(commit.point(lines: total, edits: nil))
                 isIncomplete = true
                 return
             }
@@ -192,17 +187,67 @@ struct GitLineTrend: Sendable {
         }
     }
 
-    private mutating func count(mode: Substring, id: Substring, path: Data, using reader: GitTrendBlobReader) throws -> Int {
-        guard let blob = try Blob(mode: mode, id: id, path: path) else { return 0 }
+    private mutating func fileEdits(_ change: GitTrendChange, using reader: GitTrendBlobReader) throws -> Edits {
+        let old = try Blob(mode: change.old.mode, id: change.old.id, path: change.old.path)
+        let new = try Blob(mode: change.new.mode, id: change.new.id, path: change.new.path)
+        if old == new { return Edits(added: 0, removed: 0) }
+        let before = try measurement(of: old, using: reader)
+        let after = try measurement(of: new, using: reader)
+        if before.lines == 0 || after.lines == 0 { return Edits(added: after.lines, removed: before.lines) }
+        if old?.id == new?.id { return Edits(added: 0, removed: 0) }
+        if before.gitLineCompatible, after.gitLineCompatible, let edits = change.edits,
+           edits.delta == after.lines - before.lines { return edits }
+
+        // Git can classify eligible text as binary, or count different line endings.
+        guard let old, let new else { throw Self.unavailable }
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let from = directory.appending(path: "before"), to = directory.appending(path: "after")
+        try TextLines.normalizedForDiff(reader.contents(old.id)).write(to: from)
+        try TextLines.normalizedForDiff(reader.contents(new.id)).write(to: to)
+        let comparison = try GitTrendCommands(root: directory).run(["diff", "--no-index", "--numstat", "--text",
+            "--no-ext-diff", "--no-textconv", "--", from.path, to.path])
+        if comparison.ok && comparison.data.isEmpty { return Edits(added: 0, removed: 0) }
+        // --no-index returns 1 for a valid difference.
+        let fields = comparison.data.split(separator: 9, maxSplits: 2)
+        guard fields.count == 3, let added = Int(String(decoding: fields[0], as: UTF8.self)),
+              let removed = Int(String(decoding: fields[1], as: UTF8.self)),
+              added - removed == after.lines - before.lines else { throw Self.unavailable }
+        return Edits(added: added, removed: removed)
+    }
+
+    private mutating func measurement(of blob: Blob?, using reader: GitTrendBlobReader) throws -> TextLines.Measurement {
+        let empty = TextLines.Measurement(lines: 0, gitLineCompatible: true)
+        guard let blob else { return empty }
         if let cached = counts[blob] { return cached }
-        let lines = try reader.count(blob.id, candidate: blob.candidate)
-        counts[blob] = lines
-        return lines
+        let value = try reader.withBlob(blob.id) { read in
+            try TextLines.measure(read: read, includeHeader: { ProjectText.include(header: $0, candidate: blob.candidate) })
+        } ?? empty
+        counts[blob] = value
+        return value
     }
 }
 
 private struct GitTrendCommands {
     let root: URL
+
+    func commitLinks(for branch: String) throws -> GitCommitLinks? {
+        func output(_ arguments: [String]) throws -> String? {
+            let result = try run(arguments)
+            guard result.ok else { return nil }
+            return String(decoding: result.data, as: UTF8.self).trimmingCharacters(in: .newlines)
+        }
+        let remotes = try output(["remote"])?.components(separatedBy: "\n").filter { !$0.isEmpty } ?? []
+        guard !remotes.isEmpty else { return nil }
+        let upstream = try output(["config", "--get", "branch.\(branch).remote"])
+        let name: String
+        if let upstream, remotes.contains(upstream) { name = upstream }
+        else if remotes.contains("origin") { name = "origin" }
+        else if remotes.count == 1 { name = remotes[0] }
+        else { return nil }
+        return try output(["remote", "get-url", "--", name]).flatMap(GitCommitLinks.init(remote:))
+    }
 
     func process(_ arguments: [String]) -> Process {
         let process = Process()
@@ -270,7 +315,18 @@ private final class GitTrendBlobReader {
         process.waitUntilExit()
     }
 
-    func count(_ id: String, candidate: ProjectText.Candidate) throws -> Int {
+    func contents(_ id: String) throws -> Data {
+        try withBlob(id) { read in
+            var data = Data()
+            while true {
+                let chunk = try read(64 * 1024)
+                if chunk.isEmpty { return data }
+                data.append(chunk)
+            }
+        }
+    }
+
+    func withBlob<T>(_ id: String, _ consume: ((Int) throws -> Data) throws -> T) throws -> T {
         try Task.checkCancellation()
         try input.fileHandleForWriting.write(contentsOf: Data("\(id)\n".utf8))
         while !buffer.contains(10) {
@@ -289,10 +345,10 @@ private final class GitTrendBlobReader {
             remaining -= length
             return try read(length)
         }
-        let lines = try TextLines.count(read: readBlob, includeHeader: { ProjectText.include(header: $0, candidate: candidate) })
+        let value = try consume(readBlob)
         while remaining > 0 { _ = try readBlob(64 * 1024) }
         guard try read(1).first == 10 else { throw unavailable }
-        return lines ?? 0
+        return value
     }
 
     private func fill() throws {

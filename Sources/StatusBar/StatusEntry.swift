@@ -297,7 +297,8 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
             }
             return NSAccessibilityCustomAction(name: name) { [weak self] in
                 guard let self, let (frame, screen) = location(at: nil) else { return false }
-                if visiblePanel != part { showPanel(part, at: frame, on: screen) }
+                if visiblePanel == part { WindowPresentation.shared.raiseOpenWindows() }
+                else { showPanel(part, at: frame, on: screen) }
                 return true
             }
         } + [NSAccessibilityCustomAction(name: "打开总菜单") { [weak self] in
@@ -340,8 +341,8 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
             // System items can shift on a crowded display. Use the actual click
             // as the anchor if the projected button does not cover it.
             let frame = StatusPanelGeometry.menuAnchor(at: point, replica: replica, visibleFrame: screen.visibleFrame)
-            if menuOpen { dismissMainMenu() }
-            else { scheduleMainMenu(at: frame, on: screen) }
+            if menuOpen { closeMenuFromStatusItem() }
+            else { showMainMenu(at: frame, on: screen, afterTracking: true) }
         } else if let (frame, screen) = location(at: point) {
             primaryClick(at: point, in: frame, on: screen)
         }
@@ -352,14 +353,16 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         showMainMenu(at: frame, on: screen)
     }
 
-    private func scheduleMainMenu(at frame: NSRect, on screen: NSScreen) {
+    func showMainMenu(at frame: NSRect, on screen: NSScreen, afterTracking: Bool = false) {
+        WindowPresentation.shared.raiseOpenWindows()
+        guard afterTracking else { presentMainMenu(at: frame, on: screen); return }
         let token = UUID()
         pendingMenuOpen = token
         // Let AppKit finish closing its previous menu session before reopening.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self, pendingMenuOpen == token else { return }
             pendingMenuOpen = nil
-            showMainMenu(at: frame, on: screen)
+            presentMainMenu(at: frame, on: screen)
         }
     }
 
@@ -398,7 +401,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         }
     }
 
-    func showMainMenu(at frame: NSRect, on screen: NSScreen) {
+    private func presentMainMenu(at frame: NSRect, on screen: NSScreen) {
         guard let commandPanel, !removed, !menuOpen, NSScreen.screens.contains(screen) else { return }
         pendingMenuOpen = nil
         menuOpen = true
@@ -420,6 +423,11 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         commandPanel?.hide()
         onMainMenuVisibilityChanged?(false)
         if !switchingPanels { synchronizeHighlight() }
+    }
+
+    private func closeMenuFromStatusItem() {
+        WindowPresentation.shared.raiseOpenWindows()
+        dismissMainMenu()
     }
 
     func handleMenuPointer(_ event: NSEvent) -> Bool {
@@ -447,12 +455,13 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
     }
 
     func primaryClick(at point: NSPoint, in frame: NSRect, on screen: NSScreen) {
-        guard let part = target(at: point, in: frame) else { scheduleMainMenu(at: frame, on: screen); return }
+        guard let part = target(at: point, in: frame) else { showMainMenu(at: frame, on: screen, afterTracking: true); return }
         showPanel(part, at: frame, on: screen)
     }
 
     private func showPanel(_ part: Region, at frame: NSRect, on screen: NSScreen) {
         guard let anchor = region(part, of: frame) else { return }
+        WindowPresentation.shared.raiseOpenWindows()
         switchingPanels = true
         dismissMainMenu()
         if let visiblePanel, visiblePanel != part { onClosePanel?(visiblePanel) }
@@ -495,7 +504,7 @@ extension StatusEntry: @preconcurrency NSStatusItemExpandedInterfaceDelegate {
             // Allow AppKit to finish delivering the expanded-session callback.
             DispatchQueue.main.async { [weak self] in
                 guard let self, item.expandedInterfaceSession === session else { return }
-                if menuOpen { dismissMainMenu() }
+                if menuOpen { closeMenuFromStatusItem() }
                 else { showMainMenu(at: frame, on: screen) }
             }
         }

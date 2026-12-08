@@ -9,10 +9,12 @@ final class LineTrendView: NSView {
         let accent: NSColor
     }
 
-    private var points: [GitLineTrend.Point] = []
-    private var times: [TimeInterval] = []
-    private var ceiling = 1.0
-    private var tickCount = 1
+    private var points: ArraySlice<GitLineTrend.Point> = []
+    private var times: ArraySlice<Date> = []
+    private var dates: DateInterval?
+    private var calendar = Calendar.current
+    private var carry: Int?
+    private(set) var lineRange: ClosedRange<Double> = 0...1
     private var tracking: NSTrackingArea?
     private var mouseIndex: Int?
     private var keyboardIndex: Int?
@@ -23,35 +25,55 @@ final class LineTrendView: NSView {
     override var focusRingMaskBounds: NSRect { bounds }
     override func drawFocusRingMask() { bounds.fill() }
 
-    func show(_ trend: GitLineTrend) {
+    func show(_ timeline: TrendTimeline, window: TrendTimeline.Window, fullHistory: Bool, dragging: Bool) {
         plotImage = nil
-        points = trend.points.reversed()
-        times = []
-        // Clock errors can put a child before its parent. Keep the branch order and
-        // show the recorded date in the readout, even if the marks share an x position.
+        points = timeline.points[window.commits]
+        times = timeline.times[window.commits]
+        dates = window.dates
+        calendar = timeline.calendar
+        let first = window.commits.lowerBound
+        carry = first > 0 && times.first != window.dates.start ? timeline.points[first - 1].lines : nil
+        var minimum = carry ?? points.first?.lines ?? 0
+        var maximum = minimum
         for point in points {
-            let time = point.date.timeIntervalSince1970
-            times.append(max(times.last ?? time, time))
+            minimum = min(minimum, point.lines)
+            maximum = max(maximum, point.lines)
         }
-        let peak = Double(points.map(\.lines).max() ?? 0)
-        let target = max(1, peak / 3)
-        let magnitude = pow(10, floor(log10(target)))
-        let interval = [1.0, 2, 5, 10].map { $0 * magnitude }.first { $0 >= target } ?? magnitude * 10
-        tickCount = max(1, Int(ceil(peak / interval)))
-        ceiling = interval * Double(tickCount)
+        let low = Double(minimum), high = Double(maximum)
+        let span = fullHistory ? high : high - low
+        let padding = span > 0 ? span * 0.05 : max(1, high * 0.01)
+        let bottom = fullHistory ? 0 : floor(max(0, low - padding))
+        let top = max(1, ceil(high + padding))
+        if dragging {
+            let expandedLow = low < lineRange.lowerBound ? bottom : lineRange.lowerBound
+            let expandedHigh = high > lineRange.upperBound ? top : lineRange.upperBound
+            lineRange = expandedLow...expandedHigh
+        } else {
+            lineRange = bottom...top
+        }
         mouseIndex = nil
         keyboardIndex = nil
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel("已提交行数趋势，\(trend.branch)，\(points.count) 次提交。使用左右方向键查看。")
+        setAccessibilityLabel("已提交行数趋势，\(timeline.branch)，\(points.count) 次提交。使用左右方向键查看。")
+        let baseline = carry.map { "。区间开始时为 \($0.formatted()) 行" } ?? ""
+        setAccessibilityHelp("纵轴从 \(lineRange.lowerBound.formatted()) 到 \(lineRange.upperBound.formatted()) 行" + baseline)
         updateReadout()
     }
 
+    private func y(for lines: Double, in rect: NSRect) -> CGFloat {
+        let portion = (lines - lineRange.lowerBound) / (lineRange.upperBound - lineRange.lowerBound)
+        return rect.minY + portion * rect.height
+    }
+
     private var plottingRect: NSRect {
-        let labelWidth = (ceiling.formatted(.number.precision(.fractionLength(0))) as NSString)
+        let labelWidth = (lineRange.upperBound.formatted(.number.precision(.fractionLength(0))) as NSString)
             .size(withAttributes: [.font: axisFont]).width
         let left = ceil(labelWidth) + 8
-        return NSRect(x: left, y: 22, width: max(1, bounds.width - left - 5), height: max(1, bounds.height - 31))
+        let bottomInset: CGFloat = 22
+        let topInset: CGFloat = 2
+        return NSRect(x: left, y: bottomInset, width: max(1, bounds.width - left - 5),
+                      height: max(1, bounds.height - bottomInset - topInset))
     }
 
     override func updateTrackingAreas() {
@@ -88,9 +110,9 @@ final class LineTrendView: NSView {
             super.keyDown(with: event)
             return
         }
-        let index = keyboardIndex ?? mouseIndex ?? points.count - 1
+        let index = keyboardIndex ?? mouseIndex ?? points.endIndex - 1
         mouseIndex = nil
-        keyboardIndex = max(0, min(points.count - 1, index + (left ? -1 : 1)))
+        keyboardIndex = max(points.startIndex, min(points.endIndex - 1, index + (left ? -1 : 1)))
         updateReadout()
     }
 
@@ -105,14 +127,14 @@ final class LineTrendView: NSView {
 
     private func commitIndex(at offset: CGFloat, in plot: NSRect) -> Int? {
         guard !times.isEmpty else { return nil }
-        var low = 0
-        var high = times.count
+        var low = times.startIndex
+        var high = times.endIndex
         while low < high {
             let middle = low + (high - low) / 2
-            if x(for: times[middle], in: plot) <= offset + 0.5 { low = middle + 1 }
+            if x(for: times[middle].timeIntervalSince1970, in: plot) <= offset + 0.5 { low = middle + 1 }
             else { high = middle }
         }
-        return max(0, low - 1)
+        return low > times.startIndex ? low - 1 : nil
     }
 
     private func updateReadout() {
@@ -127,34 +149,41 @@ final class LineTrendView: NSView {
     }
 
     private func x(for time: TimeInterval, in rect: NSRect) -> CGFloat {
-        guard let start = times.first, let end = times.last, end > start else { return rect.midX }
+        guard let dates else { return rect.midX }
+        let start = dates.start.timeIntervalSince1970, end = dates.end.timeIntervalSince1970
         return rect.minX + CGFloat((time - start) / (end - start)) * rect.width
     }
 
     private func position(of index: Int, in rect: NSRect) -> NSPoint {
-        NSPoint(x: x(for: times[index], in: rect), y: rect.minY + rect.height * Double(points[index].lines) / ceiling)
+        NSPoint(x: x(for: times[index].timeIntervalSince1970, in: rect), y: y(for: Double(points[index].lines), in: rect))
     }
 
     private func drawCurve(in plot: NSRect) {
         let accent = NSColor.controlAccentColor
-        let first = position(of: 0, in: plot)
+        let first: NSPoint
+        if let carry {
+            first = NSPoint(x: plot.minX, y: y(for: Double(carry), in: plot))
+        } else if !points.isEmpty {
+            first = position(of: points.startIndex, in: plot)
+        } else { return }
         var vertices = [first]
         var distances: [CGFloat] = [0]
-        var landings: [CGFloat] = [0]
-        var previous = first
-        for index in points.indices.dropFirst() {
-            let point = position(of: index, in: plot)
-            for next in [NSPoint(x: point.x, y: previous.y), point] {
-                let last = vertices[vertices.count - 1]
-                let length = abs(next.x - last.x) + abs(next.y - last.y)
-                if length > 0 {
-                    vertices.append(next)
-                    distances.append(distances[distances.count - 1] + length)
-                }
+        var landings: [CGFloat] = []
+        func append(_ point: NSPoint) {
+            let last = vertices[vertices.count - 1]
+            let length = abs(point.x - last.x) + abs(point.y - last.y)
+            if length > 0 {
+                vertices.append(point)
+                distances.append(distances[distances.count - 1] + length)
             }
-            landings.append(distances[distances.count - 1])
-            previous = point
         }
+        forEachDrawnCommit(in: plot) { index in
+            let point = position(of: index, in: plot)
+            append(NSPoint(x: point.x, y: vertices[vertices.count - 1].y))
+            append(point)
+            landings.append(distances[distances.count - 1])
+        }
+        append(NSPoint(x: plot.maxX, y: vertices[vertices.count - 1].y))
 
         let lineWidth: CGFloat = 1.5
         let halfMark: CGFloat = 2
@@ -207,31 +236,97 @@ final class LineTrendView: NSView {
         marks.stroke()
     }
 
-    private func drawStaticPlot(in plot: NSRect, start: TimeInterval, end: TimeInterval) {
+    // Keep first, last and both extrema per screen pixel on dense histories.
+    // Hover and keyboard navigation still use every underlying commit.
+    private func forEachDrawnCommit(in plot: NSRect, _ visit: (Int) -> Void) {
+        let scale = window?.backingScaleFactor ?? 1
+        guard points.count > Int(plot.width * scale) * 4 else {
+            points.indices.forEach(visit)
+            return
+        }
+        var index = points.startIndex
+        while index < points.endIndex {
+            let first = index
+            let pixel = floor(x(for: times[first].timeIntervalSince1970, in: plot) * scale)
+            var lowest = first, highest = first
+            index += 1
+            while index < points.endIndex, floor(x(for: times[index].timeIntervalSince1970, in: plot) * scale) == pixel {
+                if points[index].lines < points[lowest].lines { lowest = index }
+                if points[index].lines > points[highest].lines { highest = index }
+                index += 1
+            }
+            visit(first)
+            let last = index - 1
+            for i in [min(lowest, highest), max(lowest, highest)] where i > first && i < last { visit(i) }
+            if last != first { visit(last) }
+        }
+    }
+
+    private func drawStaticPlot(in plot: NSRect) {
         let labels: [NSAttributedString.Key: Any] = [.font: axisFont, .foregroundColor: NSColor.secondaryLabelColor]
         NSColor.separatorColor.setStroke()
-        for index in 0...tickCount {
-            let portion = Double(index) / Double(tickCount)
-            let y = plot.minY + plot.height * portion
-            let title = (ceiling * portion).formatted(.number.precision(.fractionLength(0))) as NSString
+        let target = max(1, (lineRange.upperBound - lineRange.lowerBound) / 5)
+        let magnitude = pow(10, floor(log10(target)))
+        let steps = [1.0, 2, 2.5, 5, 10].map { ceil($0 * magnitude) }
+        let step = steps.min { abs($0 - target) < abs($1 - target) } ?? 1
+        let firstTick = ceil(lineRange.lowerBound / step) * step
+        if firstTick > lineRange.lowerBound {
+            NSBezierPath.strokeLine(from: NSPoint(x: plot.minX, y: plot.minY), to: NSPoint(x: plot.maxX, y: plot.minY))
+        }
+        for value in stride(from: firstTick, through: lineRange.upperBound, by: step) {
+            let y = y(for: value, in: plot)
+            let title = value.formatted(.number.precision(.fractionLength(0))) as NSString
             let size = title.size(withAttributes: labels)
-            title.draw(at: NSPoint(x: plot.minX - size.width - 7, y: y - size.height / 2), withAttributes: labels)
+            let labelY = min(y - size.height / 2, bounds.maxY - size.height - 1)
+            title.draw(at: NSPoint(x: plot.minX - size.width - 7, y: labelY), withAttributes: labels)
             NSBezierPath.strokeLine(from: NSPoint(x: plot.minX, y: y), to: NSPoint(x: plot.maxX, y: y))
         }
-        let fractions: [Double] = start == end ? [0.5] : plot.width >= 360 ? [0, 0.5, 1] : [0, 1]
-        let dateStyle = end - start < 86_400 ? Date.FormatStyle.dateTime.month().day().hour().minute()
-            : end - start > 300 * 86_400 ? .dateTime.year().month().day() : .dateTime.month().day()
-        for fraction in fractions {
-            let label = Date(timeIntervalSince1970: start + (end - start) * fraction).formatted(dateStyle) as NSString
-            let width = label.size(withAttributes: labels).width
-            let location = plot.minX + plot.width * fraction
-            let origin = max(plot.minX, min(plot.maxX - width, location - width / 2))
-            label.draw(at: NSPoint(x: origin, y: 4), withAttributes: labels)
+        if let dates {
+            var lastRight = -CGFloat.infinity
+            for (date, title) in dateTicks(in: dates, width: plot.width) {
+                let label = title as NSString
+                let width = label.size(withAttributes: labels).width
+                let location = x(for: date.timeIntervalSince1970, in: plot)
+                let origin = max(bounds.minX, min(bounds.maxX - width, location - width / 2))
+                guard origin >= lastRight + 5 else { continue }
+                NSBezierPath.strokeLine(from: NSPoint(x: location, y: plot.minY), to: NSPoint(x: location, y: plot.minY - 4))
+                label.draw(at: NSPoint(x: origin, y: 3), withAttributes: labels)
+                lastRight = origin + width
+            }
         }
         drawCurve(in: plot)
     }
 
-    private func cachedPlot(in plot: NSRect, start: TimeInterval, end: TimeInterval) -> NSImage? {
+    private func dateTicks(in dates: DateInterval, width: CGFloat) -> [(Date, String)] {
+        let days = calendar.dateComponents([.day], from: dates.start, to: dates.end).day ?? 1
+        let slots = max(2, Int(width / 64))
+        let units: [(Calendar.Component, Int, Double)] = [
+            (.hour, 1, 1.0/24), (.hour, 3, 0.125), (.hour, 6, 0.25), (.hour, 12, 0.5),
+            (.day, 1, 1), (.day, 2, 2), (.weekOfYear, 1, 7), (.weekOfYear, 2, 14),
+            (.month, 1, 30.44), (.month, 3, 91.3), (.month, 6, 182.6), (.year, 1, 365.25)
+        ]
+        let desired = Double(days) / Double(slots)
+        let (unit, step, _) = units.first { $0.2 >= desired && (days == 1 || $0.0 != .hour) }
+            ?? (.year, max(1, Int(ceil(desired / 365.25))), 365.25)
+        guard var tick = calendar.dateInterval(of: unit, for: dates.start)?.start else { return [] }
+        if unit == .month || unit == .year {
+            let index = calendar.component(unit, from: tick) - (unit == .month ? 1 : 0)
+            tick = calendar.date(byAdding: unit, value: -(index % step), to: tick) ?? tick
+        }
+        var style = Date.FormatStyle.dateTime.month().day()
+        if unit == .hour { style = .dateTime.hour().minute() }
+        if unit == .month { style = .dateTime.year().month() }
+        if unit == .year { style = .dateTime.year() }
+        var ticks: [(Date, String)] = []
+        while tick < dates.end {
+            if tick >= dates.start { ticks.append((tick, tick.formatted(style))) }
+            guard let next = calendar.date(byAdding: unit, value: step, to: tick), next > tick else { break }
+            tick = next
+        }
+        return ticks
+    }
+
+    private func cachedPlot(in plot: NSRect) -> NSImage? {
         let size = bounds.size
         let scale = window?.backingScaleFactor ?? 1
         let appearance = effectiveAppearance.name
@@ -251,7 +346,7 @@ final class LineTrendView: NSView {
         context.cgContext.scaleBy(x: CGFloat(bitmap.pixelsWide) / size.width,
                                   y: CGFloat(bitmap.pixelsHigh) / size.height)
         context.cgContext.clear(NSRect(origin: .zero, size: size))
-        drawStaticPlot(in: plot, start: start, end: end)
+        drawStaticPlot(in: plot)
         NSGraphicsContext.restoreGraphicsState()
         bitmap.size = size
         let image = NSImage(size: size)
@@ -261,10 +356,10 @@ final class LineTrendView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let start = times.first, let end = times.last else { return }
+        guard dates != nil else { return }
         let plot = plottingRect
-        if let image = cachedPlot(in: plot, start: start, end: end) { image.draw(in: bounds) }
-        else { drawStaticPlot(in: plot, start: start, end: end) }
+        if let image = cachedPlot(in: plot) { image.draw(in: bounds) }
+        else { drawStaticPlot(in: plot) }
 
         let selected = (mouseIndex ?? keyboardIndex).map { position(of: $0, in: plot) }
         if let selected {

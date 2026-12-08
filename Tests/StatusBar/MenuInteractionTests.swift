@@ -131,7 +131,19 @@ final class MenuInteractionTests: XCTestCase {
         menu.addItem(withTitle: files.title, action: nil, keyEquivalent: "").submenu = files
         entry.installMenu(menu)
         let area = screen.visibleFrame
+        let rect = NSRect(x: area.midX, y: area.midY, width: 120, height: 60)
+        let result = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+        let cover = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+        for window in [result, cover] { window.isReleasedWhenClosed = false; window.orderFrontRegardless() }
+        WindowPresentation.shared.track(result)
+        defer { result.close(); cover.close() }
+        func frontOfPair() -> Int? {
+            NSWindow.windowNumbers(options: [])?.map(\.intValue).first { $0 == cover.windowNumber || $0 == result.windowNumber }
+        }
+        XCTAssertEqual(frontOfPair(), cover.windowNumber)
         entry.showMainMenu(at: NSRect(x: area.maxX - 40, y: area.maxY, width: 40, height: 20), on: screen)
+        XCTAssertEqual(frontOfPair(), result.windowNumber)
+        cover.orderFrontRegardless()
         let panel = try XCTUnwrap(app.windows.compactMap { $0 as? StatusCommandPanel }.first(where: \.isVisible))
 
         func button(_ title: String, in window: NSWindow) throws -> NSButton {
@@ -147,6 +159,7 @@ final class MenuInteractionTests: XCTestCase {
         let volumeRow = try button(devices.title, in: panel)
         let countRow = try button(files.title, in: panel)
         try hover(volumeRow)
+        XCTAssertEqual(frontOfPair(), cover.windowNumber)
         XCTAssertNotNil(visibleChild(), "A submenu should open on the first hover event")
         let child = try XCTUnwrap(visibleChild())
         XCTAssertLessThan(child.frame.minX, panel.frame.minX)
@@ -163,6 +176,7 @@ final class MenuInteractionTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(275))
         XCTAssertTrue(visibleChild() === child)
         XCTAssertTrue(device.accessibilityPerformPress())
+        XCTAssertEqual(frontOfPair(), result.windowNumber)
         XCTAssertEqual(switchItem.state, .on)
         XCTAssertTrue(panel.isVisible)
         XCTAssertTrue(child.isVisible)

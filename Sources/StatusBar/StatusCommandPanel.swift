@@ -82,6 +82,7 @@ final class StatusCommandPanel: NSPanel, NSWindowDelegate {
         refresh()
         orderFrontRegardless()
         if parentPanel == nil {
+            WindowPresentation.shared.track(self)
             makeKey()
             makeFirstResponder(nil)
             setAccessibilityFocused(true)
@@ -90,6 +91,7 @@ final class StatusCommandPanel: NSPanel, NSWindowDelegate {
 
     func hide() {
         if parentPanel == nil {
+            WindowPresentation.shared.untrack(self)
             cancelHover()
             lastPointer = nil
         }
@@ -429,6 +431,7 @@ private final class CommandRow: NSButton {
 
     override func accessibilityPerformPress() -> Bool {
         guard isEnabled, let panel, panel.isVisible else { return false }
+        WindowPresentation.shared.raiseOpenWindows(from: panel)
         panel.perform(self)
         return true
     }

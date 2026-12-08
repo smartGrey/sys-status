@@ -8,9 +8,69 @@ final class WindowPresentation: NSObject {
     private weak var raisedWindow: NSWindow?
     private var originalLevel = NSWindow.Level.normal
     private var monitors: [Any] = []
+    private let openWindows = NSHashTable<NSWindow>.weakObjects()
+    private var interactionMonitor: Any?
+
+    func track(_ window: NSWindow) { openWindows.add(window) }
+
+    func untrack(_ window: NSWindow) { openWindows.remove(window) }
+
+    func startObservingInteractions() {
+        guard interactionMonitor == nil else { return }
+        interactionMonitor = NSEvent.addLocalMonitorForEvents(matching: [
+            .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel
+        ]) { [weak self] event in
+            if let window = event.window, Self.beginsInteraction(event) {
+                self?.raiseOpenWindows(from: window)
+            }
+            return event
+        }
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(menuInteraction(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
+        center.addObserver(self, selector: #selector(menuInteraction(_:)), name: NSMenu.willSendActionNotification, object: nil)
+    }
+
+    func stopObservingInteractions() {
+        if let interactionMonitor { NSEvent.removeMonitor(interactionMonitor) }
+        interactionMonitor = nil
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSMenu.didBeginTrackingNotification, object: nil)
+        center.removeObserver(self, name: NSMenu.willSendActionNotification, object: nil)
+    }
+
+    private static func beginsInteraction(_ event: NSEvent) -> Bool {
+        switch event.type {
+        case .keyDown: return !event.isARepeat
+        case .scrollWheel: return event.phase.contains(.began) || (event.phase.isEmpty && event.momentumPhase.isEmpty)
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown: return true
+        default: return false
+        }
+    }
+
+    @objc private func menuInteraction(_ notification: Notification) {
+        // Native menu tracking can consume input before local event monitors.
+        if notification.name == NSMenu.didBeginTrackingNotification,
+           (notification.object as? NSMenu)?.supermenu != nil { return }
+        raiseOpenWindows(from: NSApp.keyWindow)
+    }
+
+    func raiseOpenWindows(from source: NSWindow? = nil) {
+        guard openWindows.count > 0 else { return }
+        // AppKit lists visible windows in front-to-back order in active Spaces
+        // across the displays. Reorder only roots, so their sheets travel with them.
+        let numbers = NSWindow.windowNumbers(options: []) ?? []
+        let ordered = numbers.reversed().compactMap { NSApp.window(withWindowNumber: $0.intValue) }.filter {
+            openWindows.contains($0) && $0.parent == nil && $0.sheetParent == nil && !$0.isMiniaturized && $0.isVisible
+        }
+        var front = NSApp.modalWindow ?? source
+        while let parent = front?.sheetParent ?? front?.parent { front = parent }
+        for window in ordered where window !== front { window.orderFrontRegardless() }
+        if let front, ordered.contains(front) { front.orderFrontRegardless() }
+    }
 
     func show(_ window: NSWindow, centeredOn screen: NSScreen? = nil) {
         finish()
+        track(window)
         window.collectionBehavior.formUnion([.moveToActiveSpace, .fullScreenAuxiliary])
         if let screen, NSScreen.screens.contains(screen) {
             let area = screen.visibleFrame

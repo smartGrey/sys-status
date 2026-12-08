@@ -52,6 +52,31 @@ private extension LineGroup {
     }
 }
 
+// On short displays the entire result remains reachable after both lists have
+// yielded their spare height. Normal-sized windows scroll only inside the lists.
+private final class ResultDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+private final class ResultScrollView: NSScrollView {
+    var minimumDocumentHeight: CGFloat = 0 {
+        didSet { fitDocument(); needsLayout = true }
+    }
+
+    override func layout() {
+        super.layout()
+        fitDocument()
+    }
+
+    private func fitDocument() {
+        guard let documentView else { return }
+        var size = contentView.bounds.size
+        guard size.width > 0 else { return }
+        size.height = max(minimumDocumentHeight, size.height)
+        if documentView.frame.size != size { documentView.setFrameSize(size) }
+    }
+}
+
 private final class DirectoryOutline: NSOutlineView {
     var toggleSelected: ((LineGroup) -> Void)?
 
@@ -68,6 +93,7 @@ private final class DirectoryOutline: NSOutlineView {
 @MainActor
 final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineViewDelegate {
     private let body = NSStackView()
+    private var outerScroll: ResultScrollView?
     private let minimumWidth: CGFloat = 464
     private let minimumListHeight: CGFloat = 70
     private let margin: CGFloat = 24
@@ -90,6 +116,13 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
     private var trendTask: Task<Void, Never>?
     private let trendSection = NSStackView()
     private let trendView = LineTrendView()
+    private var timeline: TrendTimeline?
+    private let dateControl = TrendDateRangeControl()
+    private let dateLabel = NSTextField(labelWithString: "")
+    private let dateHeading = NSStackView()
+    private let allDates = NSButton(title: "全部日期", target: nil, action: nil)
+    private let history = CommitHistoryView()
+    private var directoryPreferredHeight: NSLayoutConstraint?
     private let trendBranchLabel = NSTextField(labelWithString: "")
     private let trendBranchMenu = ResultMenuButton(frame: .zero, pullsDown: true)
     private let trendCommits = NSTextField(labelWithString: "")
@@ -137,14 +170,38 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
         body.spacing = 12
         body.translatesAutoresizingMaskIntoConstraints = false
         let content = contentView!
-        content.addSubview(body)
-        detailsBottom = body.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -margin)
+        var document = content
+        if case .lines(let count) = message.content, count.repositoryRoot != nil {
+            let outer = ResultScrollView(frame: content.bounds)
+            outerScroll = outer
+            outer.translatesAutoresizingMaskIntoConstraints = false
+            outer.drawsBackground = false
+            outer.hasVerticalScroller = true
+            outer.autohidesScrollers = true
+            outer.verticalScrollElasticity = .none
+            content.addSubview(outer)
+            document = ResultDocumentView(frame: content.bounds)
+            outer.documentView = document
+            NSLayoutConstraint.activate([
+                outer.leadingAnchor.constraint(equalTo: content.leadingAnchor), outer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+                outer.topAnchor.constraint(equalTo: content.topAnchor), outer.bottomAnchor.constraint(equalTo: content.bottomAnchor)
+            ])
+        }
+        document.addSubview(body)
+        detailsBottom = body.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -margin)
+        let bottomLimit = body.bottomAnchor.constraint(lessThanOrEqualTo: document.bottomAnchor, constant: -margin)
+        // Branch loading can reveal rows before the scroll document has grown.
+        // Let the bottom edge move during that layout pass.
+        if outerScroll != nil {
+            detailsBottom.priority = .init(999)
+            bottomLimit.priority = .init(999)
+        }
         NSLayoutConstraint.activate([
             content.widthAnchor.constraint(greaterThanOrEqualToConstant: minimumWidth),
-            body.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: margin),
-            body.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -margin),
-            body.topAnchor.constraint(equalTo: content.topAnchor, constant: margin),
-            body.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor, constant: -margin)
+            body.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: margin),
+            body.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -margin),
+            body.topAnchor.constraint(equalTo: document.topAnchor, constant: margin),
+            bottomLimit
         ])
 
         let titleFont = NSFont.systemFont(ofSize: 14, weight: .medium)
@@ -239,6 +296,7 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
             addNote(reason)
         }
         compactHeight = ceil(body.fittingSize.height) + margin * 2
+        outerScroll?.minimumDocumentHeight = compactHeight
         contentMinSize = NSSize(width: minimumWidth, height: compactHeight)
         resizeContent(height: compactHeight)
     }
@@ -287,14 +345,18 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
     private func loadBranch(_ branch: String, in repository: GitLineTrend.Repository) {
         cancelTrend()
         if trend?.branch == branch {
-            resizeTrend { setTrendStatus(trend?.isIncomplete == true ? "本地提交历史不完整" : "") }
+            setTrendStatus(historyNote)
+            sizeForContents()
             return
         }
-        resizeTrend { setTrendStatus("正在读取分支历史…") }
+        setTrendStatus("正在读取分支历史…")
+        sizeForContents()
         readTrend({ try GitLineTrend.load(in: repository, branch: branch) }) { panel, result in
             switch result {
             case .success(let value): panel.showTrend(value)
-            case .failure: panel.resizeTrend { panel.setTrendStatus("无法读取所选分支的历史。") }
+            case .failure:
+                panel.setTrendStatus("无法读取所选分支的历史。")
+                panel.sizeForContents()
             }
         }
     }
@@ -358,55 +420,102 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
         trendSection.orientation = .vertical
         trendSection.alignment = .leading
         trendSection.spacing = 6
-        for row in [heading, trendView, trendStatus] {
+        let dateTitle = NSTextField(labelWithString: "日期范围")
+        dateTitle.font = .systemFont(ofSize: 12, weight: .medium)
+        dateLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        dateLabel.textColor = .secondaryLabelColor
+        allDates.bezelStyle = .accessoryBarAction
+        allDates.controlSize = .small
+        allDates.target = self
+        allDates.action = #selector(resetDates)
+        dateHeading.alignment = .centerY
+        for item in [dateTitle, dateLabel, NSView(), allDates] { dateHeading.addArrangedSubview(item) }
+        dateControl.onDragEnd = { [weak self] in
+            guard let self, let timeline else { return }
+            showPlot(timeline, window: timeline.window(dateControl.selection))
+        }
+        dateControl.onChange = { [weak self] offsets in self?.applyDates(offsets, initial: false) }
+        history.onToggle = { [weak self] in
+            guard let self else { return }
+            history.setExpanded(!history.isExpanded)
+            sizeForContents()
+        }
+        for row in [heading, dateHeading, dateControl, trendView, trendStatus, history] {
             trendSection.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: trendSection.widthAnchor).isActive = true
         }
-        trendView.heightAnchor.constraint(equalToConstant: 120).isActive = true
-        trendView.isHidden = true
+        trendSection.setCustomSpacing(0, after: dateControl)
+        dateControl.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        dateHeading.heightAnchor.constraint(greaterThanOrEqualToConstant: 20).isActive = true
+        trendView.heightAnchor.constraint(equalToConstant: 180).isActive = true
+        for view in [dateHeading, dateControl, trendView, history] { view.isHidden = true }
         trendStatus.font = .systemFont(ofSize: 11)
         trendStatus.textColor = .secondaryLabelColor
         trendStatus.isHidden = true
         if let note = body.arrangedSubviews.last { body.setCustomSpacing(16, after: note) }
         let divider = separator()
         addRow(trendSection)
-        compactHeight += ceil(16 + divider.fittingSize.height + body.spacing + trendSection.fittingSize.height)
+        compactHeight += ceil(16 + divider.fittingSize.height + body.spacing)
         sizeForContents()
     }
 
     private func showTrend(_ value: GitLineTrend) {
-        resizeTrend {
-            trend = value
-            trendBranchLabel.stringValue = value.branch
-            trendBranchLabel.toolTip = value.branch
-            trendBranchMenu.item(at: 0)?.title = value.branch
-            trendBranchMenu.toolTip = value.branch
-            trendBranchMenu.synchronizeTitleAndSelectedItem()
-            for item in trendBranchMenu.itemArray.dropFirst() {
-                item.state = (item.representedObject as? String) == value.branch ? .on : .off
-            }
-            if let count = value.commitCount {
-                trendCommits.stringValue = value.isShallow ? "· \(count.formatted()) 次本地提交" : "· 共 \(count.formatted()) 次提交"
-            } else {
-                trendCommits.stringValue = "· 已载入 \(value.points.count.formatted()) 次"
-            }
-            trendCommits.isHidden = false
-            trendView.show(value)
-            trendView.isHidden = false
-            setTrendStatus(value.isIncomplete ? "本地提交历史不完整" : "")
+        trend = value
+        trendBranchLabel.stringValue = value.branch
+        trendBranchLabel.toolTip = value.branch
+        trendBranchMenu.item(at: 0)?.title = value.branch
+        trendBranchMenu.toolTip = value.branch
+        trendBranchMenu.synchronizeTitleAndSelectedItem()
+        for item in trendBranchMenu.itemArray.dropFirst() {
+            item.state = (item.representedObject as? String) == value.branch ? .on : .off
         }
+        if let count = value.commitCount {
+            trendCommits.stringValue = value.isShallow ? "· \(count.formatted()) 次本地提交" : "· 共 \(count.formatted()) 次提交"
+        } else {
+            trendCommits.stringValue = "· 已载入 \(value.points.count.formatted()) 次"
+        }
+        trendCommits.isHidden = false
+        if let timeline = TrendTimeline(branch: value.branch, newestFirst: value.points) {
+            self.timeline = timeline
+            for view in [dateHeading, dateControl, trendView, history] { view.isHidden = false }
+            history.commitLinks = value.commitLinks
+            dateControl.show(timeline)
+            applyDates(dateControl.selection, initial: true)
+        }
+        setTrendStatus(historyNote)
+        sizeForContents()
+    }
+
+    @objc private func resetDates() {
+        if let timeline { dateControl.select(0...timeline.lastDayOffset) }
+    }
+
+    private func applyDates(_ offsets: ClosedRange<Int>, initial: Bool) {
+        guard let timeline else { return }
+        let window = timeline.window(offsets)
+        let start = window.dates.start.formatted(date: .abbreviated, time: .omitted)
+        let end = timeline.day(offsets.upperBound).formatted(date: .abbreviated, time: .omitted)
+        dateLabel.stringValue = offsets.lowerBound == offsets.upperBound ? start : "\(start) – \(end)"
+        allDates.isHidden = offsets == 0...timeline.lastDayOffset
+        showPlot(timeline, window: window)
+        history.show(timeline, window: window, initial: initial)
+    }
+
+    private func showPlot(_ timeline: TrendTimeline, window: TrendTimeline.Window) {
+        trendView.show(timeline, window: window, fullHistory: dateControl.selection == 0...timeline.lastDayOffset,
+                       dragging: dateControl.isDragging)
+    }
+
+    private var historyNote: String {
+        var notes: [String] = []
+        if trend?.isIncomplete == true { notes.append("本地提交历史不完整") }
+        if timeline?.hasClockSkew == true { notes.append("部分提交时间早于父提交，按记录日期展示，增减按父提交计算") }
+        return notes.joined(separator: "。")
     }
 
     private func setTrendStatus(_ status: String) {
         trendStatus.stringValue = status
         trendStatus.isHidden = status.isEmpty
-    }
-
-    private func resizeTrend(_ changes: () -> Void) {
-        let originalHeight = trendSection.fittingSize.height
-        changes()
-        compactHeight += ceil(trendSection.fittingSize.height) - ceil(originalHeight)
-        sizeForContents()
     }
 
     private func updateFavorite(_ selected: Bool) {
@@ -561,6 +670,8 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
         scroll.drawsBackground = false
         outline.backgroundColor = .clear
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: minimumListHeight).isActive = true
+        directoryPreferredHeight = scroll.heightAnchor.constraint(equalToConstant: minimumListHeight)
+        directoryPreferredHeight?.priority = .defaultHigh
         outline.reloadData()
     }
 
@@ -575,45 +686,49 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
     @objc private func toggleDetails() {
         updateDisclosure()
         if disclosure.state == .on {
-            let minimumHeight = compactHeight + body.spacing + minimumListHeight
-            contentMinSize.height = minimumHeight
-            resizeContent(height: hasManualSize ? max(contentView!.bounds.height, minimumHeight) : preferredDetailsHeight)
             let index = body.arrangedSubviews.firstIndex(of: controls)!
             body.insertArrangedSubview(scroll, at: index + 1)
             scrollWidth = scroll.widthAnchor.constraint(equalTo: body.widthAnchor)
             scrollWidth?.isActive = true
-            detailsBottom.isActive = true
         } else {
-            detailsBottom.isActive = false
             scrollWidth?.isActive = false
             body.removeArrangedSubview(scroll)
             scroll.removeFromSuperview()
-            contentMinSize.height = compactHeight
-            if !hasManualSize { resizeContent(height: compactHeight) }
         }
-    }
-
-    private var preferredDetailsHeight: CGFloat {
-        let visibleRows = CGFloat(outline.numberOfRows) * (outline.rowHeight + outline.intercellSpacing.height)
-        let preferred = compactHeight + body.spacing + min(240, max(minimumListHeight, visibleRows + 2))
-        guard let screen else { return preferred }
-        let available = screen.visibleFrame.height - (frame.height - contentView!.bounds.height)
-        return max(contentMinSize.height, min(available, preferred))
+        sizeForContents()
     }
 
     private func sizeForContents() {
-        let open = detailsBottom.isActive
-        let minimum = compactHeight + (open ? body.spacing + minimumListHeight : 0)
-        let current = contentView!.bounds.height
-        contentMinSize.height = minimum
-        resizeContent(height: hasManualSize ? max(current, minimum) : open ? preferredDetailsHeight : compactHeight)
+        let directoryOpen = scroll.superview != nil
+        let historyOpen = timeline != nil && history.isExpanded
+        let directoryRows = CGFloat(outline.numberOfRows) * (outline.rowHeight + outline.intercellSpacing.height)
+        let directoryPreferred = min(240, max(minimumListHeight, directoryRows + 2))
+        directoryPreferredHeight?.constant = directoryPreferred
+        directoryPreferredHeight?.isActive = directoryOpen && historyOpen
+        detailsBottom.isActive = directoryOpen || historyOpen
+
+        let trendRows = trendSection.arrangedSubviews.filter { !$0.isHidden }
+        let trendHeight = trendRows.reduce(CGFloat(0)) { height, row in
+            height + (row === history ? history.minimumHeight : row.fittingSize.height)
+        }
+        let trendSpacing = trendRows.dropLast().reduce(CGFloat(0)) { height, row in
+            let spacing = trendSection.customSpacing(after: row)
+            return height + (spacing == NSStackView.useDefaultSpacing ? trendSection.spacing : spacing)
+        }
+        let minimum = ceil(compactHeight + trendHeight + trendSpacing + (directoryOpen ? body.spacing + minimumListHeight : 0))
+        let desired = minimum + (directoryOpen ? directoryPreferred - minimumListHeight : 0)
+            + (historyOpen ? history.preferredViewport - history.minimumViewport : 0)
+        let available = screen.map { $0.visibleFrame.height - (frame.height - contentView!.bounds.height) } ?? desired
+        outerScroll?.minimumDocumentHeight = minimum
+        contentMinSize.height = min(minimum, available)
+        resizeContent(height: min(available, max(minimum, hasManualSize ? contentView!.bounds.height : desired)))
     }
 
     func outlineViewItemDidExpand(_ notification: Notification) { fitExpandedRows() }
     func outlineViewItemDidCollapse(_ notification: Notification) { fitExpandedRows() }
 
     private func fitExpandedRows() {
-        if !hasManualSize && detailsBottom.isActive { resizeContent(height: preferredDetailsHeight) }
+        if scroll.superview != nil { sizeForContents() }
     }
 
     @objc private func changeAll(_ sender: NSButton) {
