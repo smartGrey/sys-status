@@ -13,6 +13,7 @@ stage=$(mktemp -d build/publish.XXXXXXXX)
 trap 'rm -rf "$stage"' EXIT
 ditto build/release/Build/Products/Release/状态栏扩展.app "$stage/状态栏扩展.app"
 codesign --verify --strict "$stage/状态栏扩展.app/Contents/MacOS/NetRateSleepHelper"
+codesign --verify --strict "$stage/状态栏扩展.app/Contents/MacOS/NetRateUpdater"
 codesign --verify --deep --strict "$stage/状态栏扩展.app"
 swift - "$stage/状态栏扩展.app" "$PWD/状态栏扩展.app" <<'SWIFT'
 import Foundation

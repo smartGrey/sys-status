@@ -129,6 +129,8 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
     private let trendStatus = NSTextField(labelWithString: "")
     var hasManualSize = false
     private let reselectButton = NSButton()
+    private let refreshSpinner = NSProgressIndicator()
+    var onRefresh: ((FileToolResultPanel) -> Void)?
     private let locationMenu = ResultLocationButton(frame: .zero, pullsDown: true)
     private let reselect: () -> Void
     let target: URL
@@ -164,7 +166,7 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
         hidesOnDeactivate = false
         isFloatingPanel = false
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        if message.tool == .clean { addReselectButton() }
+        addTitlebarAction(for: message.tool)
         body.orientation = .vertical
         body.alignment = .leading
         body.spacing = 12
@@ -267,8 +269,8 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
         case .lines(let count):
             let label = count.issues.count == 0 ? "总行数" : "已统计行数"
             addMetric(count.lines, unit: "行", label: label)
+            selection = DirectorySelection(groups: count.groups, restoring: excludedPaths, partial: count.issues.count > 0)
             if !count.groups.isEmpty {
-                selection = DirectorySelection(groups: count.groups, restoring: excludedPaths, partial: count.issues.count > 0)
                 addDirectoryDetails(count.groups, total: count.lines)
             }
             if isFavorite, count.isDirectory, count.issues.count == 0,
@@ -292,6 +294,7 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
                 addNote("未发现可清理的 Mac 附加文件")
             }
         case .failure(let reason):
+            selection = DirectorySelection(groups: [], restoring: excludedPaths, partial: true)
             addNote(message.tool == .count ? "无法统计行数" : "未能清理目录", warning: true)
             addNote(reason)
         }
@@ -315,6 +318,27 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
         let height = hasManualSize ? max(frame.height, previous.frame.height) : frame.height
         let target = NSRect(x: previous.frame.minX, y: previous.frame.maxY - height, width: width, height: height)
         setFrame(constrainFrameRect(target, to: previous.screen), display: false)
+    }
+
+    func restoreDisclosures(from previous: FileToolResultPanel) {
+        history.setExpanded(previous.history.isExpanded)
+        guard !groups.isEmpty else { return }
+        func restore(_ old: [LineGroup], into new: [LineGroup]) {
+            let expanded = Dictionary(uniqueKeysWithValues: old.filter {
+                !$0.children.isEmpty && previous.outline.isItemExpanded($0)
+            }.map { ($0.relativePath, $0) })
+            guard !expanded.isEmpty else { return }
+            for item in new {
+                guard let prior = expanded[item.relativePath] else { continue }
+                outline.expandItem(item)
+                restore(prior.children, into: item.children)
+            }
+        }
+        restore(previous.groups, into: groups)
+        if previous.disclosure.state == .on {
+            disclosure.state = .on
+            toggleDetails()
+        }
     }
 
     func loadTrend(in root: URL) {
@@ -551,13 +575,27 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
         favoriteError.isHidden = false
     }
 
-    private func addReselectButton() {
-        reselectButton.title = "重新选择"
-        reselectButton.toolTip = "重新选择要处理的位置"
+    func setRefreshing(_ refreshing: Bool) {
+        reselectButton.isHidden = refreshing
+        if refreshing { refreshSpinner.startAnimation(nil) } else { refreshSpinner.stopAnimation(nil) }
+    }
+
+    private func addTitlebarAction(for tool: FileTool) {
+        if tool == .count {
+            reselectButton.title = ""
+            reselectButton.image = NSImage(systemSymbolName: "arrow.clockwise", accessibilityDescription: nil)
+            reselectButton.imagePosition = .imageOnly
+            reselectButton.toolTip = "重新统计当前位置"
+            reselectButton.setAccessibilityLabel("刷新统计")
+            reselectButton.action = #selector(refreshCount)
+        } else {
+            reselectButton.title = "重新选择"
+            reselectButton.toolTip = "重新选择要处理的位置"
+            reselectButton.action = #selector(chooseAgain)
+        }
         reselectButton.bezelStyle = .accessoryBarAction
         reselectButton.controlSize = .small
         reselectButton.target = self
-        reselectButton.action = #selector(chooseAgain)
         reselectButton.sizeToFit()
         let size = reselectButton.frame.size
         reselectButton.translatesAutoresizingMaskIntoConstraints = false
@@ -568,11 +606,24 @@ final class FileToolResultPanel: NSPanel, NSOutlineViewDataSource, NSOutlineView
             reselectButton.leadingAnchor.constraint(equalTo: accessory.view.leadingAnchor),
             reselectButton.centerYAnchor.constraint(equalTo: accessory.view.centerYAnchor)
         ])
+        if tool == .count {
+            refreshSpinner.style = .spinning
+            refreshSpinner.controlSize = .small
+            refreshSpinner.isDisplayedWhenStopped = false
+            refreshSpinner.setAccessibilityLabel("正在重新统计")
+            refreshSpinner.translatesAutoresizingMaskIntoConstraints = false
+            accessory.view.addSubview(refreshSpinner)
+            NSLayoutConstraint.activate([
+                refreshSpinner.centerXAnchor.constraint(equalTo: reselectButton.centerXAnchor),
+                refreshSpinner.centerYAnchor.constraint(equalTo: reselectButton.centerYAnchor)
+            ])
+        }
         accessory.layoutAttribute = .right
         addTitlebarAccessoryViewController(accessory)
     }
 
     @objc private func chooseAgain() { reselect() }
+    @objc private func refreshCount() { onRefresh?(self) }
 
     private func addRow(_ view: NSView) {
         body.addArrangedSubview(view)

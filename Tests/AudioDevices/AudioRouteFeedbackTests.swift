@@ -3,6 +3,14 @@ import XCTest
 @testable import StatusBarCore
 
 @MainActor
+private final class AudioMenuObserver: NSObject {
+    var onOpen: ((NSMenu) -> Void)?
+    @objc func didOpen(_ notification: Notification) {
+        if let menu = notification.object as? NSMenu { onOpen?(menu) }
+    }
+}
+
+@MainActor
 final class AudioRouteFeedbackTests: XCTestCase {
     private let speakers = DefaultAudioRoute(id: 1, key: .init(uid: "speakers", source: nil),
                                             name: "扬声器")
@@ -10,6 +18,59 @@ final class AudioRouteFeedbackTests: XCTestCase {
                                               name: "AirPods")
     private let mic = DefaultAudioRoute(id: 3, key: .init(uid: "airpods-mic", source: nil),
                                        name: "AirPods")
+
+    func testAudioCardOpensDirectionalMenusFromHoverAndRejectsMissingDevice() async throws {
+        let devices = DefaultAudioDevices()
+        let model = SystemStatusController(url: try temporaryDirectory().appending(path: "system.json"), audioDevices: devices)
+        XCTAssertTrue(model.change { $0.enabled = true; $0.hidden = Set(ResourceModule.allCases.filter { $0 != .audio }) })
+        let screen = try XCTUnwrap(NSScreen.main)
+        let content = model.panelContent
+        let anchor = NSRect(x: screen.visibleFrame.midX, y: screen.visibleFrame.maxY, width: 30, height: 22)
+        let panel = try XCTUnwrap(content.show(anchor, screen, false))
+        panel.orderFrontRegardless()
+        defer { content.close() }
+        let chrome = try XCTUnwrap(panel.contentView as? PanelChrome)
+        for direction: AudioRouteDirection in [.input, .output] {
+            func button() -> NSButton? {
+                view(chrome) { (b: NSButton) in b.accessibilityLabel() == "选择" + direction.title + "设备" }
+            }
+            try await waitUntil {
+                chrome.layoutSubtreeIfNeeded()
+                return (button()?.bounds.width ?? 0) > 100
+            }
+            let row = try XCTUnwrap(button())
+            XCTAssertGreaterThan(row.bounds.width, 100)
+            let edge = row.convert(NSPoint(x: row.bounds.maxX - 3, y: row.bounds.midY), to: chrome.superview)
+            XCTAssertTrue(chrome.hitTest(edge, primaryClick: true) === row)
+            let choices = devices.choices(for: direction)
+            let currentID = devices.currentID(for: direction)
+            var opened = false
+            let center = NotificationCenter.default
+            let observer = AudioMenuObserver()
+            observer.onOpen = { menu in
+                opened = true
+                XCTAssertTrue(panel.protectsInteraction())
+                XCTAssertEqual(menu.items.filter(\.isEnabled).map(\.title), choices.map(\.name))
+                XCTAssertEqual(menu.items.filter { $0.state == .on }.map(\.title), choices.filter { $0.id == currentID }.map(\.name))
+                RunLoop.main.perform(inModes: [.eventTracking]) {
+                    MainActor.assumeIsolated { model.audioMenuTracking.cancel() }
+                }
+            }
+            center.addObserver(observer, selector: #selector(AudioMenuObserver.didOpen(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
+            // Also ends tracking if a platform fails to post its menu notification.
+            let timeout = Timer(timeInterval: 2, repeats: false) { _ in MainActor.assumeIsolated { model.audioMenuTracking.cancel() } }
+            RunLoop.main.add(timeout, forMode: .common)
+            row.performClick(nil)
+            timeout.invalidate()
+            center.removeObserver(observer)
+            XCTAssertTrue(opened)
+            XCTAssertTrue(panel.isVisible)
+            XCTAssertFalse(panel.protectsInteraction())
+            let missing = DefaultAudioRoute(id: UInt32.max, key: .init(uid: UUID().uuidString, source: nil), name: "已断开")
+            XCTAssertFalse(devices.select(missing, for: direction))
+            XCTAssertEqual(devices.currentID(for: direction), currentID)
+        }
+    }
 
     func testCoalescesInputAndOutputAndUsesFinalRoute() async throws {
         var notices: [AudioRouteChange] = []

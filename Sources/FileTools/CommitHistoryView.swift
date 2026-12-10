@@ -1,5 +1,61 @@
 import AppKit
 
+/// AppKit spans a group cell across the table. Use the underlying data columns
+/// for its numeric fields so a resize keeps day and commit totals aligned.
+private final class CommitDayCell: NSTableCellView {
+    static func topInset(first: Bool) -> CGFloat { first ? 4 : 7 }
+
+    let date = NSTextField(labelWithString: "")
+    let amounts = (0..<3).map { _ in NSTextField(labelWithString: "") }
+    weak var table: NSTableView?
+    var first = false {
+        didSet {
+            guard first != oldValue else { return }
+            needsLayout = true
+            needsDisplay = true
+        }
+    }
+
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        date.font = .systemFont(ofSize: 11, weight: .medium)
+        date.textColor = .secondaryLabelColor
+        for field in [date] + amounts {
+            field.lineBreakMode = .byTruncatingTail
+            addSubview(field)
+        }
+        for field in amounts { field.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold) }
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        guard let table else { return }
+        let firstNumeric = table.numberOfColumns - amounts.count
+        let start = convert(table.rect(ofColumn: firstNumeric), from: table).minX
+        let contentMidY = bounds.midY + Self.topInset(first: first) / 2
+        func place(_ field: NSTextField, from left: CGFloat, to right: CGFloat) {
+            let height = field.intrinsicContentSize.height
+            let alignment = NSRect(x: left, y: contentMidY - height / 2, width: max(0, right - left), height: height)
+            field.frame = field.frame(forAlignmentRect: alignment)
+        }
+        place(date, from: 2, to: start - 3)
+        for (offset, field) in amounts.enumerated() {
+            let rect = convert(table.rect(ofColumn: firstNumeric + offset), from: table)
+            place(field, from: rect.minX + 2, to: rect.maxX - 3)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard !first else { return }
+        NSColor.separatorColor.setFill()
+        NSRect(x: 4, y: 2, width: max(0, bounds.width - 8), height: 1).fill()
+    }
+}
+
 @MainActor
 final class CommitHistoryView: NSStackView, NSTableViewDataSource, NSTableViewDelegate {
     private let heading = NSStackView()
@@ -115,11 +171,9 @@ final class CommitHistoryView: NSStackView, NSTableViewDataSource, NSTableViewDe
         if initial {
             var commits = 0
             var height = table.headerView?.frame.height ?? 20
-            for row in timeline.rows[rows].reversed() {
-                switch row {
-                case .day: height += dayHeight
-                case .commit: height += commitHeight; commits += 1
-                }
+            for (index, row) in timeline.rows[rows].reversed().enumerated() {
+                height += tableView(table, heightOfRow: index)
+                if case .commit = row { commits += 1 }
                 if commits == 7 { break }
             }
             preferredViewport = max(minimumViewport, height + 2)
@@ -144,7 +198,8 @@ final class CommitHistoryView: NSStackView, NSTableViewDataSource, NSTableViewDe
         return false
     }
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        self.tableView(tableView, isGroupRow: row) ? dayHeight : commitHeight
+        guard self.tableView(tableView, isGroupRow: row) else { return commitHeight }
+        return dayHeight + CommitDayCell.topInset(first: row == 0)
     }
 
     private func summary(_ point: GitLineTrend.Point) -> (text: String, idRange: NSRange) {
@@ -186,9 +241,21 @@ final class CommitHistoryView: NSStackView, NSTableViewDataSource, NSTableViewDe
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let entry = entry(row) else { return nil }
-        let group = self.tableView(tableView, isGroupRow: row)
-        let id = group ? NSUserInterfaceItemIdentifier("day") : tableColumn?.identifier
-        guard let id else { return nil }
+        if case .day(let day) = entry {
+            let id = NSUserInterfaceItemIdentifier("day")
+            let cell = table.makeView(withIdentifier: id, owner: self) as? CommitDayCell ?? CommitDayCell()
+            cell.identifier = id
+            cell.table = table
+            cell.first = row == 0
+            cell.date.stringValue = day.date.formatted(.dateTime.year().month().day()) + " · " + day.count.formatted() + " 次提交"
+            for (field, key) in zip(cell.amounts, ["added", "removed", "delta"]) {
+                formatAmount(field, column: key, edits: day.edits)
+            }
+            cell.toolTip = day.edits == nil ? "当天有提交缺少差异数据，无法计算完整汇总。" : nil
+            cell.needsLayout = true
+            return cell
+        }
+        guard case .commit(let index) = entry, let point = timeline?.points[index], let id = tableColumn?.identifier else { return nil }
         let cell = table.makeView(withIdentifier: id, owner: self) as? NSTableCellView ?? NSTableCellView()
         if cell.textField == nil {
             cell.identifier = id
@@ -204,37 +271,37 @@ final class CommitHistoryView: NSStackView, NSTableViewDataSource, NSTableViewDe
             ])
         }
         let field = cell.textField!
-        switch entry {
-        case .day(let date):
-            field.stringValue = date.formatted(.dateTime.year().month().day())
-            field.font = .systemFont(ofSize: 11, weight: .medium)
+        field.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        field.alignment = .right
+        field.textColor = .labelColor
+        switch id.rawValue {
+        case "time":
+            field.stringValue = point.date.formatted(date: .omitted, time: .shortened)
             field.textColor = .secondaryLabelColor
-        case .commit(let index):
-            guard let point = timeline?.points[index] else { return nil }
-            field.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-            field.alignment = .right
-            field.textColor = .labelColor
-            switch id.rawValue {
-            case "time":
-                field.stringValue = point.date.formatted(date: .omitted, time: .shortened)
-                field.textColor = .secondaryLabelColor
-                field.alignment = .left
-            case "subject":
-                field.stringValue = point.subject.isEmpty ? "（无提交标题）" : point.subject
-                field.alignment = .left
-            case "added":
-                field.stringValue = signed(point.edits?.added)
-                if (point.edits?.added ?? 0) > 0 { field.textColor = .systemGreen }
-            case "removed":
-                field.stringValue = signed(point.edits?.removed, prefix: "−")
-                if (point.edits?.removed ?? 0) > 0 { field.textColor = .systemRed }
-            default:
-                field.stringValue = signed(point.delta)
-                if let delta = point.delta, delta != 0 { field.textColor = delta > 0 ? .systemGreen : .systemRed }
-                else { field.textColor = .secondaryLabelColor }
-            }
-            cell.toolTip = summary(point).text + "\n新增 \(signed(point.edits?.added)) · 删除 \(signed(point.edits?.removed, prefix: "−")) · 净变化 \(signed(point.delta))"
+            field.alignment = .left
+        case "subject":
+            field.stringValue = point.subject.isEmpty ? "（无提交标题）" : point.subject
+            field.alignment = .left
+        default:
+            formatAmount(field, column: id.rawValue, edits: point.edits)
         }
+        cell.toolTip = summary(point).text + "\n新增 \(signed(point.edits?.added)) · 删除 \(signed(point.edits?.removed, prefix: "−")) · 净变化 \(signed(point.delta))"
         return cell
+    }
+
+    private func formatAmount(_ field: NSTextField, column: String, edits: GitLineTrend.Edits?) {
+        let value: Int?
+        switch column {
+        case "added": value = edits?.added
+        case "removed": value = edits.map { -$0.removed }
+        default: value = edits?.delta
+        }
+        field.stringValue = signed(value)
+        field.alignment = .right
+        switch value {
+        case let amount? where amount > 0: field.textColor = .systemGreen
+        case let amount? where amount < 0: field.textColor = .systemRed
+        default: field.textColor = .secondaryLabelColor
+        }
     }
 }

@@ -54,7 +54,8 @@ final class StopwatchKeycap {
 }
 
 @MainActor
-final class StopwatchPanelRow: StopwatchFlippedView, NSTextFieldDelegate {
+final class StopwatchPanelRow: StopwatchFlippedView, NSTextFieldDelegate, NSDraggingSource {
+    static let dragType = NSPasteboard.PasteboardType("com.smartgrey.netrate.stopwatch-row")
     let id: UUID
     var onSelect: ((UUID) -> Void)?
     var onRename: ((UUID, String) -> Void)?
@@ -75,6 +76,9 @@ final class StopwatchPanelRow: StopwatchFlippedView, NSTextFieldDelegate {
     private var name = ""
     private var focused = false
     private var running: Bool?
+    private var canReorder = false
+    private var press: NSPoint?
+    private(set) var isDragging = false
     private(set) var isEditing = false
 
     var editorHasMarkedText: Bool { (nameEditor.currentEditor() as? NSTextView)?.hasMarkedText() == true }
@@ -111,19 +115,23 @@ final class StopwatchPanelRow: StopwatchFlippedView, NSTextFieldDelegate {
         [nameLabel, nameEditor, full, total, playback, reset, remove].forEach(addSubview)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityCustomActions([
-            NSAccessibilityCustomAction(name: "设为快捷键焦点") { [weak self] in
+    }
+
+    private func updateAccessibilityActions(eligible: Bool) {
+        var actions: [NSAccessibilityCustomAction] = []
+        if eligible {
+            actions.append(NSAccessibilityCustomAction(name: "设为快捷键焦点") { [weak self] in
                 guard let self else { return false }
                 onSelect?(id)
                 return true
-            },
-            NSAccessibilityCustomAction(name: "改名") { [weak self] in
-                guard let self else { return false }
-                onSelect?(id)
-                beginEditing()
-                return true
-            }
-        ])
+            })
+        }
+        actions.append(NSAccessibilityCustomAction(name: "改名") { [weak self] in
+            guard let self else { return false }
+            beginEditing()
+            return true
+        })
+        setAccessibilityCustomActions(actions)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -155,6 +163,9 @@ final class StopwatchPanelRow: StopwatchFlippedView, NSTextFieldDelegate {
     }
 
     func update(_ reading: StopwatchReading, focused: Bool, canDelete: Bool) {
+        if running == nil || reset.isEnabled != reading.canReset { updateAccessibilityActions(eligible: reading.canReset) }
+        canReorder = canDelete
+        toolTip = canReorder ? "拖动调整秒表顺序" : nil
         if name != reading.name || nameLabel.stringValue.isEmpty {
             name = reading.name
             nameLabel.stringValue = name.isEmpty ? "未命名" : name
@@ -219,10 +230,48 @@ final class StopwatchPanelRow: StopwatchFlippedView, NSTextFieldDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
-        super.mouseDown(with: event)
-        onSelect?(id)
+        press = event.locationInWindow
+        if !canReorder { super.mouseDown(with: event) }
         let location = convert(event.locationInWindow, from: nil)
-        if event.clickCount == 2, nameLabel.frame.contains(location) { beginEditing() }
+        if event.clickCount == 2, nameLabel.frame.contains(location) {
+            press = nil
+            onSelect?(id)
+            beginEditing()
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let press else { return }
+        let point = event.locationInWindow
+        guard hypot(point.x - press.x, point.y - press.y) >= 4 else { return }
+        if !canReorder { super.mouseDragged(with: event); return }
+        guard let bitmap = bitmapImageRepForCachingDisplay(in: bounds) else { return }
+        cacheDisplay(in: bounds, to: bitmap)
+        let image = NSImage(size: bounds.size)
+        image.addRepresentation(bitmap)
+        let writer = NSPasteboardItem()
+        writer.setString(id.uuidString, forType: Self.dragType)
+        let item = NSDraggingItem(pasteboardWriter: writer)
+        item.setDraggingFrame(bounds, contents: image)
+        self.press = nil
+        isDragging = true
+        alphaValue = 0.55
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        if press != nil, bounds.contains(convert(event.locationInWindow, from: nil)) { onSelect?(id) }
+        press = nil
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .move : []
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        isDragging = false
+        alphaValue = 1
     }
 
     func beginEditing() {

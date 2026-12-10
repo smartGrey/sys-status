@@ -6,9 +6,13 @@ import Carbon
 final class StatusMenuToggleItem: NSMenuItem {
     private(set) var menuHighlighted = false
     var dismissCommandPanel: (() -> Bool)?
+    private var spokenTitle: String?
+    var rowLabel: String { spokenTitle ?? title }
 
-    static func make(title: String, action: Selector?) -> StatusMenuToggleItem {
+    static func make(title: String, action: Selector?, accessibilityLabel: String? = nil) -> StatusMenuToggleItem {
         let item = StatusMenuToggleItem(title: title, action: action, keyEquivalent: "")
+        item.spokenTitle = accessibilityLabel
+        if let accessibilityLabel { item.setAccessibilityLabel(accessibilityLabel) }
         item.view = StatusMenuToggleRow(item: item)
         item.refreshRow()
         return item
@@ -67,9 +71,8 @@ private final class StatusMenuToggleRow: NSView {
 
     func refresh() {
         guard let item else { return }
-        let label = item.accessibilityLabel() ?? item.title
         let previousValue = accessibilityValue() as? Int
-        setAccessibilityLabel(label)
+        setAccessibilityLabel(item.rowLabel)
         setAccessibilityEnabled(item.isEnabled)
         setAccessibilityHelp(item.toolTip)
         toolTip = item.toolTip

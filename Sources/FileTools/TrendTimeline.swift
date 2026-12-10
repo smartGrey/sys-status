@@ -4,7 +4,20 @@ import Foundation
 struct TrendTimeline {
     enum Row {
         case commit(Int)
-        case day(Date)
+        case day(Day)
+    }
+
+    struct Day {
+        let date: Date
+        private(set) var count = 0
+        private(set) var edits: GitLineTrend.Edits? = .init(added: 0, removed: 0)
+
+        mutating func include(_ point: GitLineTrend.Point) {
+            count += 1
+            guard let change = point.edits else { edits = nil; return }
+            edits?.added += change.added
+            edits?.removed += change.removed
+        }
     }
 
     struct Window {
@@ -36,22 +49,23 @@ struct TrendTimeline {
         firstDay = calendar.startOfDay(for: points[0].date)
         var rows: [Row] = []
         var offsets = [0: 0]
-        var groupDay = firstDay
-        var dayEnd = calendar.dateInterval(of: .day, for: groupDay)!.end
+        var group = Day(date: firstDay)
+        var dayEnd = calendar.dateInterval(of: .day, for: group.date)!.end
         for (index, point) in points.enumerated() {
             if point.date >= dayEnd {
-                rows.append(.day(groupDay))
+                rows.append(.day(group))
                 offsets[index] = rows.count
-                groupDay = calendar.startOfDay(for: point.date)
-                dayEnd = calendar.dateInterval(of: .day, for: groupDay)!.end
+                group = Day(date: calendar.startOfDay(for: point.date))
+                dayEnd = calendar.dateInterval(of: .day, for: group.date)!.end
             }
+            group.include(point)
             rows.append(.commit(index))
         }
-        rows.append(.day(groupDay))
+        rows.append(.day(group))
         offsets[points.count] = rows.count
         self.rows = rows
         rowOffsets = offsets
-        lastDayOffset = calendar.dateComponents([.day], from: firstDay, to: groupDay).day ?? 0
+        lastDayOffset = calendar.dateComponents([.day], from: firstDay, to: group.date).day ?? 0
     }
 
     func day(_ offset: Int) -> Date {

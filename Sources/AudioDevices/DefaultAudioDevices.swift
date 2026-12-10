@@ -24,6 +24,18 @@ struct DefaultAudioRoutes: Equatable {
     var names: AudioDeviceNames { .init(input: input?.name, output: output?.name) }
 }
 
+enum AudioRouteDirection {
+    case input, output
+
+    var title: String { self == .input ? "输入" : "输出" }
+    var scope: AudioObjectPropertyScope {
+        self == .input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput
+    }
+    var selector: AudioObjectPropertySelector {
+        self == .input ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice
+    }
+}
+
 /// Reads the system defaults without opening either device or starting an audio stream.
 @MainActor
 final class DefaultAudioDevices {
@@ -37,6 +49,39 @@ final class DefaultAudioDevices {
     private var watchedDevices: Set<AudioObjectID> = []
     private var listeners: [UUID: (DefaultAudioRoutes) -> Void] = [:]
     private var routes: DefaultAudioRoutes?
+
+    func currentID(for direction: AudioRouteDirection) -> AudioDeviceID {
+        AudioDeviceProperties.value(system, direction.selector, default: AudioDeviceID(0))
+    }
+
+    private func route(_ id: AudioDeviceID, for direction: AudioRouteDirection) -> DefaultAudioRoute? {
+        guard id != 0 else { return nil }
+        let name = AudioDeviceProperties.string(id, kAudioObjectPropertyName)
+        guard !name.isEmpty else { return nil }
+        return .init(id: id, key: AudioDeviceProperties.key(id, scope: direction.scope), name: name)
+    }
+
+    func choices(for direction: AudioRouteDirection) -> [DefaultAudioRoute] {
+        let ids: [AudioDeviceID] = AudioDeviceProperties.array(system, kAudioHardwarePropertyDevices)
+        return ids.compactMap { id in
+            guard AudioDeviceProperties.value(id, kAudioDevicePropertyDeviceIsAlive, default: UInt32(0)) != 0,
+                  AudioDeviceProperties.value(id, kAudioDevicePropertyIsHidden, default: UInt32(0)) == 0,
+                  AudioDeviceProperties.value(id, kAudioDevicePropertyDeviceCanBeDefaultDevice,
+                                              scope: direction.scope, default: UInt32(0)) != 0,
+                  AudioDeviceProperties.channels(id, scope: direction.scope) > 0 else { return nil }
+            return route(id, for: direction)
+        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func select(_ requested: DefaultAudioRoute, for direction: AudioRouteDirection) -> Bool {
+        defer { refresh() }
+        guard let available = choices(for: direction).first(where: { $0.matches(requested) }) else { return false }
+        var id = available.id
+        if id == currentID(for: direction) { return true }
+        var address = AudioObjectPropertyAddress(mSelector: direction.selector, mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        return AudioObjectSetPropertyData(system, &address, 0, nil, UInt32(MemoryLayout.size(ofValue: id)), &id) == noErr
+    }
 
     func observe(_ changed: @escaping (DefaultAudioRoutes) -> Void) -> UUID {
         let token = UUID()
@@ -93,8 +138,8 @@ final class DefaultAudioDevices {
 
     func refresh() {
         guard !listeners.isEmpty else { return }
-        let input = AudioDeviceProperties.value(system, kAudioHardwarePropertyDefaultInputDevice, default: AudioDeviceID(0))
-        let output = AudioDeviceProperties.value(system, kAudioHardwarePropertyDefaultOutputDevice, default: AudioDeviceID(0))
+        let input = currentID(for: .input)
+        let output = currentID(for: .output)
         let devices = Set([input, output].filter { $0 != 0 })
         if devices != watchedDevices {
             removeObservers(includeSystem: false)
@@ -107,15 +152,7 @@ final class DefaultAudioDevices {
                 }
             }
         }
-        func route(_ id: AudioDeviceID, scope: AudioObjectPropertyScope) -> DefaultAudioRoute? {
-            guard id != 0 else { return nil }
-            let key = AudioDeviceProperties.key(id, scope: scope)
-            let name = AudioDeviceProperties.string(id, kAudioObjectPropertyName)
-            guard !name.isEmpty else { return nil }
-            return .init(id: id, key: key, name: name)
-        }
-        let next = DefaultAudioRoutes(input: route(input, scope: kAudioObjectPropertyScopeInput),
-                                      output: route(output, scope: kAudioObjectPropertyScopeOutput))
+        let next = DefaultAudioRoutes(input: route(input, for: .input), output: route(output, for: .output))
         guard next != routes else { return }
         routes = next
         for changed in Array(listeners.values) { changed(next) }

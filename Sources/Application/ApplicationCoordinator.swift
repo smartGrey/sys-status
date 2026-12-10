@@ -27,6 +27,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
             change.rows { self?.volumeKeys.feedbackState(for: $0) ?? .unavailable }
         }
     }
+    private let localUpdates: LocalUpdateMenu
     private let fileTools: FileToolsMenu
     private var latestSpeed: Speed?
     private var connectivity = ConnectivityState()
@@ -39,6 +40,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
                                              })
 
     init(dataDirectory: URL = AppDataFile.directory, defaults: UserDefaults = .standard) {
+        localUpdates = LocalUpdateMenu(historyFile: AppDataFile.recentUpdates.url(in: dataDirectory))
         fileTools = FileToolsMenu(favoritesFile: AppDataFile.lineCountFavorites.url(in: dataDirectory))
         preferences = StatusPreferences(url: AppDataFile.preferences.url(in: dataDirectory))
         systemStatus = SystemStatusController(url: AppDataFile.systemStatus.url(in: dataDirectory), audioDevices: audioDevices)
@@ -88,6 +90,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
         fileTools.add(to: menu)
         menu.addItem(.separator())
         menu.addItem(login.item)
+        menu.addItem(localUpdates.item)
         let settings = menu.addItem(withTitle: "偏好设置", action: #selector(StatusPreferences.show), keyEquivalent: ",")
         settings.target = preferences
         preferences.didChange = { [weak entry, weak menu] order in
@@ -178,6 +181,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
         systemStatus.didUpdate = { [weak entry] in entry?.updateSystem($0) }
         hearing.didUpdate = { [weak entry] in entry?.updateHearing($0) }
         stopwatch.didUpdate = { [weak entry] in entry?.updateStopwatch($0) }
+        stopwatch.openPanelFromShortcut = { [weak entry] in entry?.openPanelFromShortcut(.stopwatch) }
     }
 
     private func connectShortcuts() {
@@ -232,7 +236,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
     }
 
     private func handlePointer(_ event: NSEvent, global: Bool) {
-        guard !networkPanel.ownsSiteMenuEvent(event) else { return }
+        guard !networkPanel.ownsSiteMenuEvent(event), !systemStatus.audioMenuTracking.owns(event) else { return }
         if global, statusEntry.handlePanelStatusClick(event) { return }
         if statusEntry.handleMenuPointer(event) { return }
         let pointer = NSEvent.mouseLocation

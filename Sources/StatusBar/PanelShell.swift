@@ -1,6 +1,29 @@
 import AppKit
 import SwiftUI
 
+/// AppKit may deliver the click that closes a native menu after tracking returns.
+@MainActor
+final class PanelMenuTracking {
+    private var interval: ClosedRange<TimeInterval>?
+    private var menu: NSMenu?
+    var isActive: Bool { menu != nil }
+
+    func cancel() { menu?.cancelTrackingWithoutAnimation() }
+
+    func track(_ menu: NSMenu, present: () -> Void) {
+        guard !isActive else { return }
+        let start = ProcessInfo.processInfo.systemUptime
+        self.menu = menu
+        defer {
+            interval = start...ProcessInfo.processInfo.systemUptime
+            self.menu = nil
+        }
+        present()
+    }
+
+    func owns(_ event: NSEvent) -> Bool { isActive || interval?.contains(event.timestamp) == true }
+}
+
 /// Each status region owns one copy of its content. StatusPanelShell owns its presentation lifetime.
 @MainActor
 struct PanelContent {

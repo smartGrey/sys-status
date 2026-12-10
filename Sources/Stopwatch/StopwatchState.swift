@@ -42,7 +42,7 @@ struct StopwatchSettings: Codable, Equatable {
     let version: Int
     var enabled = false
     var entries: [StopwatchEntry]
-    var focus: UUID
+    var focus: UUID?
     var mode: StopwatchMode = .exclusive
     var shortcuts = StopwatchShortcuts()
 
@@ -50,14 +50,13 @@ struct StopwatchSettings: Codable, Equatable {
         let first = StopwatchEntry(name: "秒表1")
         version = 1
         entries = [first]
-        focus = first.id
     }
 
     var isValid: Bool {
         let ids = Set(entries.map(\.id))
         let keys = StopwatchAction.allCases.compactMap { shortcuts[$0] }
         return version == 1 && (1...StopwatchState.maximumCount).contains(entries.count)
-            && ids.count == entries.count && ids.contains(focus)
+            && ids.count == entries.count && (focus.map(ids.contains) ?? true)
             && entries.allSatisfy {
                 $0.name == StopwatchState.cleanedName($0.name)
                     && $0.elapsed.isFinite && $0.elapsed >= 0
@@ -99,7 +98,7 @@ struct StopwatchTime {
 
 struct StopwatchPresentation: Equatable {
     let readings: [StopwatchReading]
-    let focus: UUID
+    let focus: UUID?
     let mode: StopwatchMode
     let modeHint: String?
     let shortcuts: StopwatchShortcuts
@@ -115,6 +114,18 @@ struct StopwatchState: Equatable {
 
     init(settings: StopwatchSettings = StopwatchSettings()) {
         self.settings = settings
+        repairFocus(startingAt: settings.entries.firstIndex { $0.id == settings.focus } ?? 0)
+    }
+
+    private func isEligible(_ entry: StopwatchEntry) -> Bool {
+        started[entry.id] != nil || entry.elapsed > 0
+    }
+
+    private mutating func repairFocus(startingAt index: Int) {
+        let entries = settings.entries
+        if let current = entries.first(where: { $0.id == settings.focus }), isEligible(current) { return }
+        settings.focus = entries[index...].first(where: isEligible)?.id
+            ?? entries[..<index].first(where: isEligible)?.id
     }
 
     var hasRunningEntries: Bool { !started.isEmpty }
@@ -134,7 +145,7 @@ struct StopwatchState: Equatable {
             let isRunning = started[entry.id] != nil
             return StopwatchReading(id: entry.id, name: entry.name,
                                     seconds: Int(exactly: duration.rounded(.down)) ?? Int.max,
-                                    isRunning: isRunning, canReset: isRunning || duration > 0)
+                                    isRunning: isRunning, canReset: isEligible(entry))
         }
         return StopwatchPresentation(readings: readings, focus: settings.focus, mode: settings.mode,
                                      modeHint: modeHint, shortcuts: settings.shortcuts)
@@ -159,7 +170,7 @@ struct StopwatchState: Equatable {
     }
 
     mutating func select(_ id: UUID) {
-        guard settings.entries.contains(where: { $0.id == id }) else { return }
+        guard let index = index(of: id), isEligible(settings.entries[index]) else { return }
         settings.focus = id
     }
 
@@ -170,7 +181,6 @@ struct StopwatchState: Equatable {
         } ?? settings.entries.count + 1
         let entry = StopwatchEntry(name: "秒表\(number)")
         settings.entries.append(entry)
-        settings.focus = entry.id
         return entry.id
     }
 
@@ -190,16 +200,21 @@ struct StopwatchState: Equatable {
         guard settings.entries.count > 1, let index = index(of: id) else { return }
         started.removeValue(forKey: id)
         settings.entries.remove(at: index)
-        if settings.focus == id {
-            settings.focus = settings.entries[min(index, settings.entries.count - 1)].id
-        }
+        repairFocus(startingAt: index)
         clearModeHintIfReady()
+    }
+
+    mutating func move(_ id: UUID, to destination: Int) {
+        guard let source = index(of: id), settings.entries.indices.contains(destination), source != destination else { return }
+        let entry = settings.entries.remove(at: source)
+        settings.entries.insert(entry, at: destination)
     }
 
     mutating func reset(_ id: UUID) {
         guard let index = index(of: id) else { return }
         started.removeValue(forKey: id)
         settings.entries[index].elapsed = 0
+        repairFocus(startingAt: index)
         clearModeHintIfReady()
     }
 
@@ -210,27 +225,31 @@ struct StopwatchState: Equatable {
 
     mutating func toggle(_ id: UUID, at now: TimeInterval) {
         guard settings.enabled, let index = index(of: id) else { return }
-        settings.focus = id
         if started[id] != nil {
+            settings.focus = id
             pause(index, at: now)
+            repairFocus(startingAt: index)
             clearModeHintIfReady()
         } else {
             if settings.mode == .exclusive { pauseAll(at: now) }
             started[id] = now
+            settings.focus = id
         }
     }
 
     mutating func advance(at now: TimeInterval) {
-        guard settings.enabled, settings.entries.count > 1 else { return }
+        let eligible = settings.entries.filter(isEligible)
+        guard settings.enabled, eligible.count > 1 else { return }
         let handoff = settings.mode == .exclusive && hasRunningEntries
         let current = handoff ? (started.keys.first ?? settings.focus) : settings.focus
-        guard let index = index(of: current) else { return }
-        let next = settings.entries[(index + 1) % settings.entries.count].id
+        guard let index = eligible.firstIndex(where: { $0.id == current }) else { return }
+        let next = eligible[(index + 1) % eligible.count].id
         if handoff { toggle(next, at: now) } else { select(next) }
     }
 
     mutating func pauseAll(at now: TimeInterval) {
         for index in settings.entries.indices { pause(index, at: now) }
+        repairFocus(startingAt: settings.entries.firstIndex { $0.id == settings.focus } ?? 0)
         clearModeHintIfReady()
     }
 

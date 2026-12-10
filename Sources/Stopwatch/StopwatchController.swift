@@ -19,6 +19,7 @@ final class StopwatchController {
 
     private(set) var presentation: StopwatchPresentation
     var didUpdate: ((StopwatchPresentation?) -> Void)?
+    var openPanelFromShortcut: (() -> Void)?
     var enabled: Bool { state.settings.enabled }
     var hearingUsesShortcut: ((ShortcutBinding) -> Bool)?
     var interceptShortcut: ((ShortcutBinding) -> Bool)?
@@ -113,6 +114,7 @@ final class StopwatchController {
     func select(_ id: UUID) { change { state, _ in state.select(id) } }
     func rename(_ id: UUID, to name: String) { change { state, _ in state.rename(id, to: name) } }
     func remove(_ id: UUID) { change { state, _ in state.remove(id) } }
+    func move(_ id: UUID, to index: Int) { change { state, _ in state.move(id, to: index) } }
     private func name(for id: UUID) -> String {
         guard let index = state.settings.entries.firstIndex(where: { $0.id == id }) else { return "秒表" }
         let name = state.settings.entries[index].name
@@ -187,14 +189,17 @@ final class StopwatchController {
         }
     }
 
-    private func handleHotKey(_ action: StopwatchAction, shortcut: ShortcutBinding) {
+    func handleHotKey(_ action: StopwatchAction, shortcut: ShortcutBinding) {
         guard enabled else { return }
         if receiveWhileRecording(shortcut) || interceptShortcut?(shortcut) == true { return }
         switch action {
-        case .toggle: toggle(state.settings.focus, feedback: .shortcut)
+        case .toggle:
+            if let focus = state.settings.focus { toggle(focus, feedback: .shortcut) }
+            else if state.settings.entries.count == 1 { toggle(state.settings.entries[0].id, feedback: .shortcut) }
+            else { openPanelFromShortcut?() }
         case .switchFocus:
-            if change({ state, time in state.advance(at: time) }) {
-                OperationFeedback.shortcut.show("已切换到" + name(for: state.settings.focus))
+            if change({ state, time in state.advance(at: time) }), let focus = state.settings.focus {
+                OperationFeedback.shortcut.show("已切换到" + name(for: focus))
             }
         }
     }

@@ -11,6 +11,37 @@ final class SystemStatusController: NSObject, ObservableObject {
     @Published private(set) var audioNames = AudioDeviceNames()
     private let audioDevices: DefaultAudioDevices
     private var audioObserver: UUID?
+    let audioMenuTracking = PanelMenuTracking()
+    private struct AudioChoice {
+        let route: DefaultAudioRoute
+        let direction: AudioRouteDirection
+        let feedback: OperationFeedback
+    }
+
+    func showAudioMenu(_ direction: AudioRouteDirection, from button: NSButton) {
+        guard !editing, !audioMenuTracking.isActive else { return }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let current = audioDevices.currentID(for: direction)
+        for route in audioDevices.choices(for: direction) {
+            let item = menu.addItem(withTitle: route.name, action: #selector(chooseAudio(_:)), keyEquivalent: "")
+            item.target = self
+            item.state = route.id == current ? .on : .off
+            item.representedObject = AudioChoice(route: route, direction: direction, feedback: OperationFeedback(screen: button.window?.screen))
+        }
+        if menu.items.isEmpty {
+            menu.addItem(withTitle: "暂无可用设备", action: nil, keyEquivalent: "").isEnabled = false
+        }
+        let edge = NSPoint(x: button.bounds.minX, y: button.isFlipped ? button.bounds.maxY : button.bounds.minY)
+        audioMenuTracking.track(menu) { menu.popUp(positioning: nil, at: edge, in: button) }
+    }
+
+    @objc private func chooseAudio(_ sender: NSMenuItem) {
+        guard let choice = sender.representedObject as? AudioChoice else { return }
+        if !audioDevices.select(choice.route, for: choice.direction) {
+            choice.feedback.show("无法切换到" + choice.route.name)
+        }
+    }
     @Published var editing = false {
         didSet {
             if visible, oldValue != editing { presentation?.resizeToSettings() }
@@ -104,7 +135,7 @@ final class SystemStatusController: NSObject, ObservableObject {
     func setAwake(_ value: Bool) { awake = value; refreshDemand() }
     func setVisible(_ value: Bool) {
         visible = value
-        if !value { choosingMetrics = false; editing = false; details = false }
+        if !value { audioMenuTracking.cancel(); choosingMetrics = false; editing = false; details = false }
         refreshDemand()
     }
 
@@ -274,7 +305,9 @@ final class SystemStatusPanel: NSObject, NSWindowDelegate {
         window.animationBehavior = .none
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         window.delegate = self
-        window.protectsInteraction = { [weak controller] in controller?.choosingMetrics == true || controller?.details == true }
+        window.protectsInteraction = { [weak controller] in
+            controller?.choosingMetrics == true || controller?.details == true || controller?.audioMenuTracking.isActive == true
+        }
         let body = NSHostingView(rootView: SystemStatusView(model: controller))
         body.sizingOptions = []
         let toolbar = NSHostingView(rootView: SystemStatusToolbar(model: controller))

@@ -80,12 +80,12 @@ final class WindowPresentation: NSObject {
             window.setFrame(window.constrainFrameRect(frame, to: screen), display: false)
         }
         if window.isMiniaturized { window.deminiaturize(nil) }
-        // A menu bar click leaves the browser active. Request keyboard focus for
-        // this explicit command as well as ordering the window on its display.
+        // A menu bar command may leave another app active. Request keyboard focus
+        // for the explicit command as well as ordering the window on its display.
         NSApp.activate(ignoringOtherApps: true)
         if !NSApp.isActive {
             // Activation is cooperative. Keep the requested window above ordinary windows
-            // until the user interacts or another app takes focus.
+            // until the user interacts or activation completes.
             raisedWindow = window
             originalLevel = window.level
             if window.level.rawValue < NSWindow.Level.floating.rawValue { window.level = .floating }
@@ -97,8 +97,14 @@ final class WindowPresentation: NSObject {
             if let token = NSEvent.addGlobalMonitorForEvents(matching: clicks, handler: { [weak self] _ in
                 MainActor.assumeIsolated { self?.finish() }
             }) { monitors.append(token) }
-            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(finish),
-                name: NSWorkspace.didActivateApplicationNotification, object: nil)
+            if window is NSOpenPanel {
+                // A native picker can open just as menu dismissal reactivates Finder.
+                NotificationCenter.default.addObserver(self, selector: #selector(finish),
+                    name: NSApplication.didBecomeActiveNotification, object: NSApp)
+            } else {
+                NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(finish),
+                    name: NSWorkspace.didActivateApplicationNotification, object: nil)
+            }
             NotificationCenter.default.addObserver(self, selector: #selector(finish),
                 name: NSWindow.willCloseNotification, object: window)
         }
@@ -117,6 +123,7 @@ final class WindowPresentation: NSObject {
         for token in monitors { NSEvent.removeMonitor(token) }
         monitors.removeAll()
         NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSApplication.didBecomeActiveNotification, object: NSApp)
         NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.didActivateApplicationNotification, object: nil)
     }
 
@@ -125,6 +132,9 @@ final class WindowPresentation: NSObject {
             let response = await panel.beginSheetModal(for: parent)
             return response == .OK ? panel.url : nil
         }
+        // A status-bar panel can hand focus back to Finder while the picker opens.
+        // Keep the standalone picker visible through that handoff.
+        panel.hidesOnDeactivate = false
         // Let AppKit create its native service-backed picker before ordering it.
         return await withCheckedContinuation { continuation in
             panel.begin { response in

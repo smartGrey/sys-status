@@ -8,30 +8,20 @@ final class StopwatchStateTests: XCTestCase {
         var (state, first, second, last) = try threeEntries()
         state.toggle(first, at: 10)
         state.select(last)
-        XCTAssertEqual(state.presentation(at: 13).focus, last)
-
-        state.advance(at: 13.75)
-        var snapshot = state.snapshot(at: 14.25)
-        XCTAssertEqual(snapshot.entries.map(\.elapsed), [3.75, 0.5, 0])
-        XCTAssertEqual(snapshot.focus, second)
-        XCTAssertEqual(running(state, at: 14.25), [second])
-
-        state.advance(at: 14.5)
-        state.advance(at: 14.5)
-        state.advance(at: 14.5)
-        snapshot = state.snapshot(at: 15.5)
-        XCTAssertEqual(snapshot.entries.map(\.elapsed), [3.75, 1.75, 0])
-        XCTAssertEqual(snapshot.focus, second)
-        XCTAssertEqual(running(state, at: 15.5), [second])
-
-        state.select(last)
-        state.toggle(state.settings.focus, at: 16)
-        XCTAssertEqual(running(state, at: 17), [last])
-        state.toggle(last, at: 17.25)
-        state.advance(at: 17.25)
+        state.advance(at: 12)
+        XCTAssertEqual(state.presentation(at: 12).focus, first)
+        XCTAssertEqual(running(state, at: 12), [first])
+        state.toggle(second, at: 13)
+        state.select(first)
+        state.advance(at: 14)
+        XCTAssertEqual(running(state, at: 14), [first])
+        state.advance(at: 15)
+        XCTAssertEqual(running(state, at: 16), [second])
+        XCTAssertEqual(state.snapshot(at: 16).entries.map(\.elapsed), [4, 2, 0])
+        state.toggle(second, at: 16)
+        state.advance(at: 17)
         XCTAssertEqual(state.settings.focus, first)
-        XCTAssertTrue(running(state, at: 22).isEmpty)
-        XCTAssertEqual(state.snapshot(at: 22).entries.map(\.elapsed), [3.75, 2.25, 1.25])
+        XCTAssertTrue(running(state, at: 17).isEmpty)
     }
 
     func testParallelAccumulationFocusAndModeHint() throws {
@@ -73,19 +63,19 @@ final class StopwatchStateTests: XCTestCase {
         state.select(second)
         state.toggle(second, at: 2)
         state.remove(second)
-        XCTAssertEqual(state.settings.focus, last)
+        XCTAssertNil(state.settings.focus)
         XCTAssertTrue(running(state, at: 10).isEmpty)
         state.toggle(first, at: 10)
         state.select(last)
         state.reset(first)
-        XCTAssertEqual(state.settings.focus, last)
+        XCTAssertNil(state.settings.focus)
         XCTAssertFalse(try XCTUnwrap(state.presentation(at: 12).readings.first).canReset)
         state.remove(last)
-        XCTAssertEqual(state.settings.focus, first)
+        XCTAssertNil(state.settings.focus)
         state.remove(first)
         state.advance(at: 13)
         XCTAssertEqual(state.settings.entries.map(\.id), [first])
-        XCTAssertEqual(state.settings.focus, first)
+        XCTAssertNil(state.settings.focus)
         XCTAssertFalse(state.hasRunningEntries)
     }
 
@@ -105,7 +95,7 @@ final class StopwatchStateTests: XCTestCase {
             XCTAssertEqual(StopwatchTime(seconds: seconds).totalMinutes, minutes)
         }
         var state = StopwatchState()
-        let first = state.settings.focus
+        let first = state.settings.entries[0].id
         state.setEnabled(true, at: 1)
         for time in [2.0, 5.0, 8.0] {
             state.toggle(first, at: time)
@@ -119,7 +109,7 @@ final class StopwatchStateTests: XCTestCase {
     private func threeEntries() throws -> (StopwatchState, UUID, UUID, UUID) {
         var state = StopwatchState()
         state.setEnabled(true, at: 0)
-        let first = state.settings.focus
+        let first = state.settings.entries[0].id
         let second = try XCTUnwrap(state.add())
         let last = try XCTUnwrap(state.add())
         return (state, first, second, last)
@@ -132,6 +122,58 @@ final class StopwatchStateTests: XCTestCase {
 
 final class StopwatchIntegrationTests: XCTestCase {
     @MainActor
+    func testIdleShortcutReorderAndFocusSurviveReload() throws {
+        try withStore { store in
+            var now = 1.0
+            let controller = StopwatchController(store: store, now: { now })
+            controller.restore()
+            controller.setEnabled(true)
+            defer { controller.stopForExit() }
+            let first = controller.presentation.readings[0].id
+            let key = shortcut(kVK_ANSI_Keypad7)
+            var opened = 0
+            controller.openPanelFromShortcut = { opened += 1 }
+            XCTAssertNil(controller.presentation.focus)
+            controller.handleHotKey(.toggle, shortcut: key)
+            XCTAssertEqual(controller.presentation.focus, first)
+            controller.reset(first)
+            let second = try XCTUnwrap(controller.add())
+            let third = try XCTUnwrap(controller.add())
+            controller.handleHotKey(.toggle, shortcut: key)
+            XCTAssertEqual(opened, 1)
+            XCTAssertNil(controller.presentation.focus)
+            controller.toggle(second)
+            now += 0.25
+            controller.toggle(third)
+            now += 0.25
+
+            let body = StopwatchPanelContent()
+            let size = body.update(controller.presentation, availableWidth: 600, recording: nil, issues: [:], hasSaveError: false)
+            body.setFrameSize(size)
+            let rows = body.subviews.compactMap { $0 as? StopwatchPanelRow }
+            let last = try XCTUnwrap(rows.last)
+            XCTAssertNil(body.dropPosition(for: last, at: NSPoint(x: -1, y: 1)))
+            let drop = try XCTUnwrap(body.dropPosition(for: last, at: NSPoint(x: 25, y: rows[0].frame.minY + 2)))
+            controller.move(last.id, to: drop.index)
+            XCTAssertEqual(controller.presentation.readings.map(\.id), [third, first, second])
+            XCTAssertEqual(controller.presentation.focus, third)
+            XCTAssertTrue(controller.presentation.readings[0].isRunning)
+            controller.handleHotKey(.switchFocus, shortcut: key)
+            XCTAssertEqual(controller.presentation.focus, second)
+            XCTAssertEqual(controller.presentation.readings.filter(\.isRunning).map(\.id), [second])
+            controller.stopForExit()
+            let restored = StopwatchState(settings: try store.load()).presentation(at: 100)
+            XCTAssertEqual(restored.readings.map(\.id), [third, first, second])
+            XCTAssertEqual(restored.focus, second)
+            XCTAssertTrue(restored.readings[0].canReset)
+            XCTAssertEqual(restored.readings[0].seconds, 0)
+            var legacy = try store.load()
+            legacy.focus = first
+            XCTAssertEqual(StopwatchState(settings: legacy).presentation(at: 100).focus, second)
+        }
+    }
+
+    @MainActor
     func testCheckpointDisableSystemSleepAndRestartWithNoOfflineTime() throws {
         try withStore { store in
             var time = 50.0
@@ -141,7 +183,7 @@ final class StopwatchIntegrationTests: XCTestCase {
             XCTAssertFalse(controller.enabled)
             XCTAssertFalse(FileManager.default.fileExists(atPath: store.url.path(percentEncoded: false)))
             controller.setEnabled(true)
-            let first = controller.presentation.focus
+            let first = controller.presentation.readings[0].id
             let second = try XCTUnwrap(controller.add())
             controller.rename(first, to: "阅读")
             controller.setMode(.parallel)
@@ -262,7 +304,7 @@ final class StopwatchIntegrationTests: XCTestCase {
         let original = entry.item.length
         var state = StopwatchState()
         state.setEnabled(true, at: 0)
-        let first = state.settings.focus
+        let first = state.settings.entries[0].id
         state.toggle(first, at: 0)
 
         var widths: [CGFloat] = []
@@ -285,6 +327,9 @@ final class StopwatchIntegrationTests: XCTestCase {
         state.rename(first, to: "阅读计时表")
         state.rename(second, to: "写作计时表")
         state.rename(third, to: "散步计时表")
+        state.setMode(.parallel)
+        state.toggle(second, at: 3600)
+        state.toggle(third, at: 3600)
         entry.updateStopwatch(state.presentation(at: 3600))
         let button = try XCTUnwrap(entry.item.button)
         XCTAssertTrue(try XCTUnwrap(button.accessibilityValue() as? String).contains("散步计时表"))
@@ -298,7 +343,7 @@ final class StopwatchIntegrationTests: XCTestCase {
         entry.updateStopwatch(state.presentation(at: 3600))
         XCTAssertEqual(entry.item.length, focusedWidth)
         XCTAssertFalse(button.image === previousImage)
-        XCTAssertTrue(try XCTUnwrap(button.accessibilityValue() as? String).contains("写作计时表，0 秒，待开始，快捷键焦点"))
+        XCTAssertTrue(try XCTUnwrap(button.accessibilityValue() as? String).contains("写作计时表，0 秒，计时中，快捷键焦点"))
 
         entry.updateStopwatch(nil)
         XCTAssertEqual(entry.item.length, original)
@@ -314,13 +359,17 @@ final class StopwatchIntegrationTests: XCTestCase {
         try withStore { store in
             var state = StopwatchState()
             state.setEnabled(true, at: 0)
-            let first = state.settings.focus
+            let first = state.settings.entries[0].id
             let second = try XCTUnwrap(state.add())
             state.rename(first, to: "")
             state.rename(second, to: "阅读")
+            XCTAssertTrue(StopwatchStatusFace(state.presentation(at: 0)).focusAmounts.isEmpty)
+            state.setMode(.parallel)
+            state.toggle(first, at: 0)
+            state.toggle(second, at: 0)
             let mixed = StopwatchStatusFace(state.presentation(at: 0))
             state.rename(second, to: "   ")
-            try store.save(state.snapshot(at: 0))
+            try store.save(state.snapshot(at: 0.5))
             let restored = StopwatchState(settings: try store.load())
             XCTAssertEqual(restored.settings.entries.map(\.name), ["", ""])
             XCTAssertEqual(restored.settings.entries.map(\.id), [first, second])
@@ -329,8 +378,8 @@ final class StopwatchIntegrationTests: XCTestCase {
             var single = restored
             single.remove(second)
             let one = StopwatchStatusFace(single.presentation(at: 0))
-            // There is only one 3-point marker slot and one 3-point gap.
-            XCTAssertEqual(empty.width, 2 * one.width + 6)
+            // The focused trailing inset saves two points.
+            XCTAssertEqual(empty.width, 2 * one.width + 4)
             single.toggle(first, at: 1)
             XCTAssertTrue(single.presentation(at: 1).readings[0].canReset)
             single.reset(first)

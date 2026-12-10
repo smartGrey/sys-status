@@ -47,8 +47,8 @@ struct SiteProbeCommand {
         menu.autoenablesItems = false
         parent.submenu = menu
 
-        func command(_ title: String, _ operation: Operation) -> NSMenuItem {
-            let item = StatusMenuToggleItem.make(title: title, action: action)
+        func command(_ title: String, _ operation: Operation, accessibilityLabel: String? = nil) -> NSMenuItem {
+            let item = StatusMenuToggleItem.make(title: title, action: action, accessibilityLabel: accessibilityLabel)
             item.target = target
             item.representedObject = SiteProbeCommand(siteID: site.id, operation: operation)
             menu.addItem(item)
@@ -69,8 +69,7 @@ struct SiteProbeCommand {
                 item.toolTip = "\(values.warning) 秒提醒，\(values.cutoff) 秒截止，最多 \(values.capacity) 条在途。"
             }
             guard site.endpoint.type == .https else { continue }
-            let stop = command("停止探测", .disable(kind))
-            stop.setAccessibilityLabel("停止本站的" + kind.title + "探测")
+            _ = command("停止探测", .disable(kind), accessibilityLabel: "停止本站的" + kind.title + "探测")
         }
         refreshMenuItem(parent, for: site, available: true)
         return parent

@@ -8,8 +8,7 @@ final class NetworkPanel {
     private var association: WirelessAssociationObserver?
     private let bandwidth: BandwidthTest
     private let popUpSiteMenu: (NSMenu, NSView) -> Void
-    private var activeSiteMenu: NSMenu?
-    private var lastSiteMenuEvents: ClosedRange<TimeInterval>?
+    private let siteMenuTracking = PanelMenuTracking()
     var displaySettings = NetworkDisplaySettings() {
         didSet { if anchor != nil { card.setDisplaySettings(displaySettings) } }
     }
@@ -121,26 +120,22 @@ final class NetworkPanel {
     }
 
     private func presentSite(_ id: String, from view: NSView) {
-        guard activeSiteMenu == nil else { return }
+        guard !siteMenuTracking.isActive else { return }
         withSiteMenu?(id) { menu in
-            let started = ProcessInfo.processInfo.systemUptime
-            activeSiteMenu = menu
             card.trackingSiteID = id
             defer {
-                lastSiteMenuEvents = started...ProcessInfo.processInfo.systemUptime
-                activeSiteMenu = nil
                 card.trackingSiteID = nil
                 layout()
             }
             keepOpen?()
             OperationFeedback.menuScreen = view.window?.screen
-            popUpSiteMenu(menu, view)
+            siteMenuTracking.track(menu) { popUpSiteMenu(menu, view) }
         }
     }
 
     func ownsSiteMenuEvent(_ event: NSEvent) -> Bool {
         // Pointer monitors can receive a menu click after AppKit has stopped tracking.
-        activeSiteMenu != nil || lastSiteMenuEvents?.contains(event.timestamp) == true
+        siteMenuTracking.owns(event)
     }
 
     func refreshTiming() {
@@ -166,7 +161,7 @@ final class NetworkPanel {
         return window
     }
     private func close() {
-        activeSiteMenu?.cancelTrackingWithoutAnimation()
+        siteMenuTracking.cancel()
         displayPopover?.close()
         displayPopover = nil
         wirelessSampling?.cancel()

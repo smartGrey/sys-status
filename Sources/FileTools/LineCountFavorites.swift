@@ -53,27 +53,8 @@ struct LineCountFavorite: Codable, Equatable {
     }
 
     static func menuTitles(for entries: [Self]) -> [UUID: String] {
-        var titles: [UUID: String] = [:]
-        for (name, group) in Dictionary(grouping: entries, by: { $0.url.lastPathComponent }) {
-            if group.count == 1 {
-                titles[group[0].id] = name
-                continue
-            }
-            var suffixes: [UUID: [String]] = [:]
-            var counts: [String: Int] = [:]
-            for entry in group {
-                let parents = entry.url.deletingLastPathComponent().pathComponents
-                let paths = parents.indices.map { NSString.path(withComponents: Array(parents.suffix($0 + 1))) }
-                suffixes[entry.id] = paths
-                for path in paths { counts[path, default: 0] += 1 }
-            }
-            for entry in group {
-                let paths = suffixes[entry.id] ?? []
-                let parent = paths.first { counts[$0] == 1 } ?? entry.url.deletingLastPathComponent().path
-                titles[entry.id] = name + " — " + parent
-            }
-        }
-        return titles
+        let titles = PathMenuTitles.titles(for: entries.map(\.url))
+        return entries.reduce(into: [:]) { result, entry in result[entry.id] = titles[entry.url] }
     }
 }
 

@@ -91,7 +91,7 @@ struct SystemStatusView: View {
 
     private func tile(_ module: ResourceModule) -> some View {
         let hasGauge = [.battery, .memory, .disk].contains(module)
-        let spacing: CGFloat = hasGauge ? 9 : module == .temperature ? 5 : module == .compute ? 10 : 13
+        let spacing: CGFloat = hasGauge ? 9 : module == .audio ? 4 : module == .temperature ? 5 : 10
         return VStack(alignment: .leading, spacing: spacing) {
             HStack {
                 Text(module.title).font(.system(size: 13, weight: .semibold))
@@ -201,16 +201,15 @@ struct SystemStatusView: View {
     }
 
     private var audio: some View {
-        Grid(alignment: .leading, horizontalSpacing: 9, verticalSpacing: 7) {
-            audioRow("输入", model.audioNames.input)
-            audioRow("输出", model.audioNames.output)
+        VStack(spacing: 4) {
+            audioRow(.input, model.audioNames.input)
+            audioRow(.output, model.audioNames.output)
         }
     }
 
-    private func audioRow(_ label: String, _ name: String?) -> some View {
-        GridRow {
-            Text(label).font(.caption).foregroundStyle(.secondary)
-            Text(name ?? "—").font(.callout).lineLimit(1).truncationMode(.middle).help(name ?? "暂无设备")
+    private func audioRow(_ direction: AudioRouteDirection, _ name: String?) -> some View {
+        AudioRouteRow(direction: direction, name: name, editing: model.editing) { button in
+            model.showAudioMenu(direction, from: button)
         }
     }
 
@@ -242,6 +241,79 @@ struct SystemStatusView: View {
         if bytes < 1_048_576 { return String(format: "%.0f KiB", Double(bytes)/1024) }
         if bytes < 1_073_741_824 { return String(format: "%.1f MiB", Double(bytes)/1_048_576) }
         return String(format: "%.1f GiB", Double(bytes)/1_073_741_824)
+    }
+}
+
+struct AudioRouteRow: View {
+    let direction: AudioRouteDirection
+    let name: String?
+    let editing: Bool
+    let open: (NSButton) -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 9) {
+            HStack(spacing: 5) {
+                Image(systemName: direction == .input ? "mic" : "speaker.wave.2")
+                    .frame(width: 18, height: 18)
+                    .accessibilityHidden(true)
+                Text(direction.title)
+                    .frame(width: 34, alignment: .leading)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
+            Text(name ?? "—")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(name == nil ? .secondary : .primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if !editing {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16)
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 29)
+        .background(.primary.opacity(hovered && !editing ? 0.10 : 0.045), in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityHidden(!editing)
+        .overlay {
+            if !editing {
+                AudioRouteButton(label: "选择" + direction.title + "设备", value: name ?? "暂无设备", open: open)
+            }
+        }
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct AudioRouteButton: NSViewRepresentable {
+    let label: String
+    let value: String
+    let open: (NSButton) -> Void
+
+    final class Button: NSButton {
+        var open: ((NSButton) -> Void)?
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        @objc func showMenu() { open?(self) }
+    }
+    func makeNSView(context: Context) -> Button {
+        let button = Button()
+        button.isTransparent = true
+        button.target = button
+        button.action = #selector(Button.showMenu)
+        return button
+    }
+    func updateNSView(_ button: Button, context: Context) {
+        button.open = open
+        button.toolTip = label + " · " + value
+        button.setAccessibilityLabel(label)
+        button.setAccessibilityValue(value)
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Button, context: Context) -> CGSize? {
+        guard let width = proposal.width, let height = proposal.height else { return nil }
+        return CGSize(width: width, height: height)
     }
 }
 

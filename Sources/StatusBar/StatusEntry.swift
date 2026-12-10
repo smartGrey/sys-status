@@ -21,6 +21,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
     private var face = StatusFace()
     private var networkEnabled = true
     private var watch: StopwatchStatusFace?
+    private var watchWidth: CGFloat?
     private var focusTransition: StopwatchStatusFace.FocusTransition?
     private var focusTimer: Timer?
     private var commandPanel: StatusCommandPanel?
@@ -49,7 +50,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         var widths: [Region: CGFloat] = [:]
         if networkEnabled { widths[.network] = face.width }
         widths[.hearing] = hearing.map { _ in StatusIconState.size.width }
-        widths[.stopwatch] = watch?.width
+        widths[.stopwatch] = watchWidth
         widths[.system] = systemFace?.width
         return StatusStripLayout(order: moduleOrder, widths: widths)
     }
@@ -115,17 +116,14 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
 
     func updateStopwatch(_ presentation: StopwatchPresentation?) {
         guard !removed else { return }
-        let previousWidth = watch?.width
         let hadWatch = watch != nil
         let next = presentation.map(StopwatchStatusFace.init)
         let imageChanged = !(next?.hasSameLabels(as: watch) ?? (watch == nil))
         updateFocusTransition(to: next)
         watch = next
-        if next?.width != previousWidth { item.length = totalWidth }
-        if hadWatch != (watch != nil) { configureInput(); onModulesChanged?() }
         if imageChanged { draw() }
+        if hadWatch != (watch != nil) { configureInput(); onModulesChanged?() }
         updateAccessibility()
-        if next?.width != previousWidth { layoutChanged() }
     }
 
     func updateHearing(_ next: HearingPresentation?) {
@@ -219,12 +217,16 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
     private func draw() {
         let amounts = focusTransition?.amounts(at: ProcessInfo.processInfo.systemUptime)
         if focusTransition != nil, amounts == nil { finishFocusTransition() }
+        let watchImage = watch?.image(focusAmounts: amounts)
+        let widthChanged = watchWidth != watchImage?.size.width
+        watchWidth = watchImage?.size.width
         let layout = self.layout
+        if widthChanged { item.length = layout.width }
         var images: [Region: NSImage] = [:]
         images[.network] = face.renderedImage
         images[.system] = systemImage
         images[.hearing] = hearingImage
-        images[.stopwatch] = watch?.image(focusAmounts: amounts)
+        images[.stopwatch] = watchImage
         let native = usesNativeHighlight
         item.button?.image = NSImage(size: NSSize(width: layout.width, height: NSStatusBar.system.thickness), flipped: false) { bounds in
             if !native {
@@ -250,6 +252,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
             }
             return true
         }
+        if widthChanged { layoutChanged() }
     }
 
     private func updateFocusTransition(to next: StopwatchStatusFace?) {
@@ -457,6 +460,13 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
     func primaryClick(at point: NSPoint, in frame: NSRect, on screen: NSScreen) {
         guard let part = target(at: point, in: frame) else { showMainMenu(at: frame, on: screen, afterTracking: true); return }
         showPanel(part, at: frame, on: screen)
+    }
+
+    func openPanelFromShortcut(_ part: Region) {
+        guard visiblePanel != part else { WindowPresentation.shared.raiseOpenWindows(); return }
+        if let (frame, screen) = location(at: NSEvent.mouseLocation) ?? buttonLocation() {
+            showPanel(part, at: frame, on: screen)
+        }
     }
 
     private func showPanel(_ part: Region, at frame: NSRect, on screen: NSScreen) {

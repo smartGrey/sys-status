@@ -134,14 +134,16 @@ final class FileToolsMenu: NSObject, NSWindowDelegate {
     }
 
     private func run(_ tool: FileTool, from directory: URL? = nil, favorite: LineCountFavorite? = nil,
-                     screen: NSScreen?, parent: FileToolResultPanel? = nil) {
+                     screen: NSScreen?, parent: FileToolResultPanel? = nil, refreshing: Bool = false) {
         guard !busy else { return }
         let replacing = tool == .count ? parent : nil
         let item = items.first { $0.representedObject as? FileTool == tool }
         setBusy(true)
+        if refreshing { replacing?.setRefreshing(true) }
         Task {
             defer {
                 item?.title = tool.title
+                if refreshing { replacing?.setRefreshing(false) }
                 setBusy(false)
             }
             let url: URL
@@ -156,6 +158,8 @@ final class FileToolsMenu: NSObject, NSWindowDelegate {
                          favoriteID: favorite.id, on: screen, replacing: replacing)
                     return
                 }
+            } else if refreshing, let replacing {
+                url = replacing.target
             } else {
                 if parent == nil || tool == .count {
                     // A native menu may still be tracking when its action runs.
@@ -185,12 +189,12 @@ final class FileToolsMenu: NSObject, NSWindowDelegate {
                     refreshLocations(in: locations)
                 } catch { warning = error.localizedDescription }
             }
-            show(message, favoriteID: location?.original.id, warning: warning, on: screen, replacing: replacing)
+            show(message, favoriteID: location?.original.id, warning: warning, on: screen, replacing: replacing, refreshing: refreshing)
         }
     }
 
     private func show(_ message: FileTool.Message, favoriteID: UUID?, warning: String? = nil, on screen: NSScreen?,
-                      replacing: FileToolResultPanel? = nil) {
+                      replacing: FileToolResultPanel? = nil, refreshing: Bool = false) {
         if let replacing {
             guard replacing === resultPanel else { return }
             if case .failure(let reason) = message.content {
@@ -201,11 +205,11 @@ final class FileToolsMenu: NSObject, NSWindowDelegate {
         if let present { present(message); return }
         let tool = message.tool, url = message.target
         var currentID = favoriteID
-        resultPanel?.close()
-        let destination = screen.flatMap { NSScreen.screens.contains($0) ? $0 : nil }
+        let previous = resultPanel
+        let destination = (replacing?.screen ?? screen).flatMap { NSScreen.screens.contains($0) ? $0 : nil }
         let saved = favorites.entries.first { $0.id == currentID }
         let panel = FileToolResultPanel(message, isFavorite: currentID != nil, screen: destination,
-                                       excludedPaths: Set(saved?.excludedPaths ?? []), saveSelection: { [weak self] paths in
+                                       excludedPaths: refreshing ? replacing?.excludedPaths ?? [] : Set(saved?.excludedPaths ?? []), saveSelection: { [weak self] paths in
             guard let self, let currentID else { return }
             try favorites.setExclusions(paths, for: currentID)
         }, toggleFavorite: { [weak self] in
@@ -218,12 +222,21 @@ final class FileToolsMenu: NSObject, NSWindowDelegate {
             guard let self, let parent = resultPanel else { return }
             run(tool, from: url.deletingLastPathComponent(), screen: parent.screen, parent: parent)
         }
+        panel.onRefresh = { [weak self] source in
+            guard let self, source === resultPanel else { return }
+            let favorite = favorites.entries.first { $0.id == currentID }
+            run(.count, favorite: favorite, screen: source.screen, parent: source, refreshing: true)
+        }
         if let menu = panel.locationChoices { refreshLocations(in: menu, retainingTitle: true, excluding: currentID) }
-        if let replacing { panel.inheritLayout(from: replacing) }
+        if let replacing {
+            if refreshing { panel.restoreDisclosures(from: replacing) }
+            panel.inheritLayout(from: replacing)
+        }
         if let warning { panel.showFavoriteError(warning) }
         resultPanel = panel
         panel.delegate = self
         WindowPresentation.shared.show(panel, centeredOn: replacing == nil ? destination ?? .main : nil)
+        previous?.close()
         if case .lines(let count) = message.content, let repository = count.repositoryRoot {
             panel.loadTrend(in: repository)
         }

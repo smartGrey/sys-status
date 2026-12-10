@@ -99,6 +99,8 @@ final class StopwatchPanel {
             self?.endRecording()
             self?.controller?.remove(id)
         }
+        content.onMove = { [weak controller] id, index in controller?.move(id, to: index) }
+        window.protectsInteraction = { [weak content] in content?.isReordering == true }
         content.onAdd = { [weak self] in
             self?.endRecording()
             if let id = self?.controller?.add() { self?.content?.beginEditing(id) }
@@ -123,7 +125,7 @@ final class StopwatchPanel {
     private func installMonitors() {
         guard localMonitor == nil else { return }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
-            guard let self, self.window?.isKeyWindow == true else { return event }
+            guard let self, self.window?.isKeyWindow == true, self.content?.isReordering != true else { return event }
             if event.type == .keyDown { return self.handleKey(event) ? nil : event }
             self.captureModifiers(event)
             return event

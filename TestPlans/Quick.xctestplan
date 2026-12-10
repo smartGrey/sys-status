@@ -27,6 +27,7 @@
         "HearingIntegrationTests",
         "LineCountFavoritesTests/testFavoriteThroughResultPanelAndNativeMenu()",
         "LineCountFavoritesTests/testFavoriteWriteFailureCanBeRetriedInPlace()",
+        "LocalUpdateTests/testSubmenuClicksOpenAndRetrieveAppPicker()",
         "ProbeTransportTests",
         "ShortcutTests/testSystemRegistrationIsExclusiveAndCanBeReacquired()",
         "SiteEditorLayoutTests",

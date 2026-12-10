@@ -278,7 +278,9 @@ final class FileToolTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(button.frame.width, button.intrinsicContentSize.width)
                 widgets.append(button)
             } else {
-                XCTAssertTrue(panel.titlebarAccessoryViewControllers.isEmpty)
+                let refresh = try XCTUnwrap(panel.titlebarAccessoryViewControllers.flatMap { descendants($0.view) }
+                    .compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "刷新统计" })
+                widgets.append(refresh)
             }
             for element in widgets + [title] {
                 XCTAssertEqual(element.convert(element.bounds, to: nil).midY, center, accuracy: 0.5)
@@ -390,6 +392,59 @@ final class FileToolTests: XCTestCase {
         XCTAssertEqual(pickerRequests.last?.0, .clean)
         XCTAssertEqual(pickerRequests.last?.1, root.deletingLastPathComponent())
         XCTAssertFalse(FileManager.default.fileExists(atPath: removable.path))
+    }
+
+    @MainActor func testRefreshPreservesTemporarySelectionRetriesAndRespectsClose() async throws {
+        let root = try temporaryDirectory()
+        let folder = root.appending(path: "working", directoryHint: .isDirectory)
+        try write("one\ntwo", "working/src/a.swift", in: root)
+        var picks = 0
+        let tools = FileToolsMenu(favoritesFile: root.appending(path: "favorites.json"), select: { _, _, _, _ in
+            picks += 1
+            return folder
+        })
+        let menu = NSMenu()
+        tools.add(to: menu)
+        let count = try XCTUnwrap(menu.items.first)
+        try XCTUnwrap(count.submenu).performActionForItem(at: 0)
+        try await waitUntil { count.isEnabled }
+        func result() -> FileToolResultPanel? {
+            NSApp.windows.compactMap { $0 as? FileToolResultPanel }.first { $0.isVisible && $0.target == folder }
+        }
+        func refresh(_ panel: FileToolResultPanel) throws {
+            let button = try XCTUnwrap(panel.titlebarAccessoryViewControllers.compactMap {
+                view($0.view) { (b: NSButton) in b.accessibilityLabel() == "刷新统计" }
+            }.first)
+            button.performClick(nil)
+        }
+        let original = try XCTUnwrap(result())
+        defer { result()?.close() }
+        let content = try XCTUnwrap(original.contentView)
+        try XCTUnwrap(view(content) { (b: NSButton) in b.title == "目录详情" }).performClick(nil)
+        let tree = try XCTUnwrap(view(content) { (_: NSOutlineView) in true })
+        tree.expandItem(tree.item(atRow: 0))
+        try XCTUnwrap(view(content) { (b: NSButton) in b.title == "取消全选" }).performClick(nil)
+        let moved = root.appending(path: "moved")
+        try FileManager.default.moveItem(at: folder, to: moved)
+        try refresh(original)
+        try await waitUntil { count.isEnabled }
+        XCTAssertTrue(result() === original)
+        XCTAssertNotNil(view(content) { (l: NSTextField) in !l.isHidden && l.stringValue == "无法读取所选位置" })
+        try FileManager.default.moveItem(at: moved, to: folder)
+        try write("new", "working/src/b.swift", in: root)
+        try refresh(original)
+        try await waitUntil { count.isEnabled && !original.isVisible }
+        let refreshed = try XCTUnwrap(result())
+        let updated = try XCTUnwrap(refreshed.contentView)
+        XCTAssertEqual(refreshed.excludedPaths, ["src/a.swift"])
+        let outline = try XCTUnwrap(view(updated) { (_: NSOutlineView) in true })
+        XCTAssertTrue(outline.isItemExpanded(outline.item(atRow: 0)))
+        XCTAssertNotNil(view(updated) { (l: NSTextField) in l.stringValue == "1" })
+        try refresh(refreshed)
+        refreshed.close()
+        try await waitUntil { count.isEnabled }
+        XCTAssertNil(result())
+        XCTAssertEqual(picks, 1)
     }
 
     @MainActor func testBothMenuActionsOpenTheNativePicker() async throws {

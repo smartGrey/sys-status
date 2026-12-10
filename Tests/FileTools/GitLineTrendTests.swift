@@ -186,6 +186,9 @@ final class GitLineTrendTests: XCTestCase {
         let history = CommitHistoryView(frame: .zero)
         history.show(timeline, window: timeline.window(0...0), initial: true)
         let table = try XCTUnwrap(view(history) { (_: NSTableView) in true })
+        let incomplete = try XCTUnwrap(history.tableView(table, viewFor: nil, row: 0))
+        XCTAssertEqual(incomplete.subviews.compactMap { ($0 as? NSTextField)?.stringValue }.suffix(3), ["—", "—", "—"])
+        XCTAssertNotNil(incomplete.toolTip)
         let column = try XCTUnwrap(table.tableColumns.first { $0.identifier.rawValue == "delta" })
         let colors: [NSColor] = [.systemGreen, .systemRed, .secondaryLabelColor, .secondaryLabelColor]
         for (index, color) in colors.enumerated() {
@@ -286,6 +289,15 @@ final class GitLineTrendTests: XCTestCase {
         let scroll = try XCTUnwrap(table.enclosingScrollView)
         let height = panel.frame.height
         XCTAssertEqual(table.numberOfRows, 16)
+        let dayCell = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        let dayFields = dayCell.subviews.compactMap { $0 as? NSTextField }
+        XCTAssertTrue(dayFields.first?.stringValue.contains("3 次提交") == true)
+        XCTAssertEqual(dayFields.dropFirst().map(\.stringValue), ["+3", "0", "+3"])
+        for (column, field) in zip(2...4, dayFields.dropFirst()) {
+            let commit = try XCTUnwrap(table.view(atColumn: column, row: 1, makeIfNecessary: true) as? NSTableCellView)
+            let number = try XCTUnwrap(commit.textField)
+            XCTAssertEqual(field.convert(field.bounds, to: table).maxX, number.convert(number.bounds, to: table).maxX, accuracy: 1)
+        }
         XCTAssertEqual(plot.frame.height, 180, accuracy: 1)
         XCTAssertEqual(control.frame.minY, plot.frame.maxY, accuracy: 1)
         XCTAssertGreaterThanOrEqual(table.visibleRect.maxY + 1, table.rect(ofRow: 9).maxY) // 7 commits and 3 headings.
@@ -503,5 +515,26 @@ final class GitLineTrendTests: XCTestCase {
         defer { pasteboard.releaseGlobally() }
         XCTAssertTrue(locationButton.copyPath(to: pasteboard))
         XCTAssertEqual(pasteboard.string(forType: .string), absolutePath)
+        let nextContent = try XCTUnwrap(next.contentView)
+        try await waitUntil { self.view(nextContent) { (l: NSTextField) in l.stringValue == "· 共 1 次提交" } != nil }
+        try XCTUnwrap(view(nextContent) { (b: NSButton) in b.title == "目录详情" }).performClick(nil)
+        try git(root, "switch", "-q", "review")
+        try write("four\nfive", to: "docs/new.md", in: root)
+        try git(root, "add", "docs/new.md")
+        try git(root, "commit", "-qm", "New file")
+        let refresh = try XCTUnwrap(next.titlebarAccessoryViewControllers.compactMap {
+            view($0.view) { (b: NSButton) in b.accessibilityLabel() == "刷新统计" }
+        }.first)
+        refresh.performClick(nil)
+        XCTAssertFalse(refresh.isEnabled)
+        try await waitUntil { menu.items[0].isEnabled && !next.isVisible }
+        let updated = try XCTUnwrap(app.windows.compactMap { $0 as? FileToolResultPanel }.first(where: \.isVisible))
+        defer { updated.close() }
+        let updatedContent = try XCTUnwrap(updated.contentView)
+        try await waitUntil { self.view(updatedContent) { (l: NSTextField) in l.stringValue == "选中时段 4 次" } != nil }
+        XCTAssertNotNil(view(updatedContent) { (b: NSPopUpButton) in b.item(at: 0)?.title == "review" })
+        XCTAssertEqual(updated.excludedPaths, ["notes.md"])
+        XCTAssertNotNil(view(updatedContent) { (b: NSButton) in b.title == "目录详情" && b.state == .on })
+        XCTAssertNotNil(view(updatedContent) { (l: NSTextField) in l.stringValue == "2" })
     }
 }

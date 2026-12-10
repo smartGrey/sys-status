@@ -205,7 +205,7 @@ final class VolumeKeyMenu: NSObject, NSMenuDelegate {
         startupTimeout = nil
     }
 
-    func menuWillOpen(_ menu: NSMenu) { refresh() }
+    func menuNeedsUpdate(_ menu: NSMenu) { refresh() }
     func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) { StatusMenuToggleItem.setHighlight(in: menu, to: item) }
     func menuDidClose(_ menu: NSMenu) { StatusMenuToggleItem.setHighlight(in: menu, to: nil) }
 

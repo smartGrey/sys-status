@@ -22,12 +22,15 @@ final class StopwatchPanelContent: StopwatchFlippedView {
     var onToggle: ((UUID) -> Void)?
     var onReset: ((UUID) -> Void)?
     var onRemove: ((UUID) -> Void)?
+    var onMove: ((UUID, Int) -> Void)?
     var onAdd: (() -> Void)?
     var onMode: ((StopwatchMode) -> Void)?
     var onRecord: ((StopwatchAction) -> Void)?
     var onClear: ((StopwatchAction) -> Void)?
 
     private var rows: [StopwatchPanelRow] = []
+    private var insertionLine: NSRect? { didSet { if oldValue != insertionLine { needsDisplay = true } } }
+    var isReordering: Bool { rows.contains(where: \.isDragging) }
     let addButton = NSButton(title: "添加秒表", target: nil, action: nil)
     private let modeLabel = StopwatchPanelContent.caption("模式")
     private let mode = NSSegmentedControl(labels: ["互斥", "并行"], trackingMode: .selectOne, target: nil, action: nil)
@@ -49,6 +52,7 @@ final class StopwatchPanelContent: StopwatchFlippedView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        registerForDraggedTypes([StopwatchPanelRow.dragType])
         addButton.bezelStyle = .accessoryBarAction
         addButton.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
         addButton.imagePosition = .imageLeading
@@ -85,6 +89,40 @@ final class StopwatchPanelContent: StopwatchFlippedView {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    func dropPosition(for row: StopwatchPanelRow, at point: NSPoint) -> (index: Int, line: NSRect)? {
+        guard let from = rows.firstIndex(of: row),
+              let first = rows.first, let last = rows.last else { return nil }
+        guard first.frame.union(last.frame).insetBy(dx: 0, dy: -5).contains(point) else { return nil }
+        let slot = rows.firstIndex { point.y < $0.frame.midY } ?? rows.count
+        let index = slot > from ? slot - 1 : slot
+        guard index != from else { return nil }
+        let y = slot == rows.count ? last.frame.maxY + 2 : rows[slot].frame.minY - 4
+        return (index, NSRect(x: first.frame.minX + 3, y: y, width: first.frame.width - 6, height: 2))
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let drop = (sender.draggingSource as? StopwatchPanelRow).flatMap { dropPosition(for: $0, at: convert(sender.draggingLocation, from: nil)) }
+        insertionLine = drop?.line
+        return drop == nil ? [] : .move
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) { insertionLine = nil }
+    override func draggingEnded(_ sender: NSDraggingInfo) { insertionLine = nil }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        insertionLine = nil
+        guard let row = sender.draggingSource as? StopwatchPanelRow,
+              let drop = dropPosition(for: row, at: convert(sender.draggingLocation, from: nil)) else { return false }
+        onMove?(row.id, drop.index)
+        return true
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if let insertionLine {
+            NSColor.controlAccentColor.setFill()
+            NSBezierPath(roundedRect: insertionLine, xRadius: 1, yRadius: 1).fill()
+        }
+    }
 
     var editorHasMarkedText: Bool { rows.contains(where: \.editorHasMarkedText) }
 

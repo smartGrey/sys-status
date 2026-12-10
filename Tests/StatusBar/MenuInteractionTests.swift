@@ -198,6 +198,29 @@ final class MenuInteractionTests: XCTestCase {
         XCTAssertFalse(count.isVisible)
     }
 
+    func testRenderingSubmenuDoesNotInspectTheNativeAccessibilityMenu() throws {
+        _ = NSApplication.shared
+        let menu = NSMenu()
+        let submenu = NSMenu()
+        let command = InspectionCountingItem(title: "选择安装包…", action: nil, keyEquivalent: "")
+        submenu.addItem(command)
+        menu.addItem(withTitle: "从本地安装包升级", action: nil, keyEquivalent: "").submenu = submenu
+        let panel = StatusCommandPanel(menu: menu)
+        defer { panel.hide() }
+        let screen = try XCTUnwrap(NSScreen.main)
+        let area = screen.visibleFrame
+        panel.present(under: NSRect(x: area.midX, y: area.maxY, width: 40, height: 20), on: screen)
+        let parent = try XCTUnwrap(view(try XCTUnwrap(panel.contentView)) { (button: NSButton) in
+            button.title == "从本地安装包升级"
+        })
+        let previous = command.inspections
+        XCTAssertTrue(parent.accessibilityPerformPress())
+        let child = try XCTUnwrap(panel.childWindows?.first(where: \.isVisible)?.contentView)
+        let row = try XCTUnwrap(view(child) { (button: NSButton) in button.title == command.title })
+        XCTAssertEqual(row.accessibilityLabel(), command.title)
+        XCTAssertEqual(command.inspections, previous)
+    }
+
     func testWheelKeepsFittingMenusStillAndReachesOverflowingItems() async throws {
         _ = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.main)
@@ -332,6 +355,16 @@ final class MenuInteractionTests: XCTestCase {
         StatusMenuToggleItem.setHighlight(in: menu, to: other)
         StatusMenuToggleItem.setHighlight(in: menu, to: nil)
         XCTAssertFalse(other.menuHighlighted)
+    }
+}
+
+@MainActor
+private final class InspectionCountingItem: NSMenuItem {
+    private(set) var inspections = 0
+
+    override func accessibilityLabel() -> String? {
+        inspections += 1
+        return super.accessibilityLabel()
     }
 }
 

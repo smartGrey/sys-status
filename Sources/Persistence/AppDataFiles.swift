@@ -1,6 +1,7 @@
 import Foundation
 
 enum AppDataFile: String {
+    case recentUpdates = "recent-update-packages.json"
     case lineCountFavorites = "line-count-favorites.json"
     case preferences = "status-bar.json"
     case probes = "config.json"

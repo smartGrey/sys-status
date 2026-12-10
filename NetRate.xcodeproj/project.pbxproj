@@ -12,8 +12,15 @@
 		57BB9C86FC554657B0B3C9EA /* SleepService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B48DE956E61C4DFE9CAEBCD8 /* SleepService.swift */; };
 		679DC20E8AA748428F07269F /* SleepHelperLifetime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89E68A8D924043CBA8D9F428 /* SleepHelperLifetime.swift */; };
 		9B5810EFC61D2785D58719B7 /* libStatusBarCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = E23EF4DFD8458EBA92BF9064 /* libStatusBarCore.a */; };
-		A05220D394A547B49E59AD93 /* NetRateSleepHelper in Embed Sleep Helper */ = {isa = PBXBuildFile; fileRef = CBC93892ED134FFEB454AED9 /* NetRateSleepHelper */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		A05220D394A547B49E59AD93 /* NetRateSleepHelper in Embed Helpers */ = {isa = PBXBuildFile; fileRef = CBC93892ED134FFEB454AED9 /* NetRateSleepHelper */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		C9ADC522A1A91929C1CD0D26 /* libStatusBarCore.a in Frameworks */ = {isa = PBXBuildFile; fileRef = E23EF4DFD8458EBA92BF9064 /* libStatusBarCore.a */; };
+		8E1A3E8E72EE1A5404FEE526 /* NetRateUpdater in Embed Helpers */ = {isa = PBXBuildFile; fileRef = C7DD6A271BEEDA539124C6C6 /* NetRateUpdater */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		B5E3734F821C7772106459B6 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35344F5232DD914AC1D00B01 /* main.swift */; };
+		7C8CE02D6CA4C569F99A46EA /* LocalUpdatePackage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D995F0A5750C183F2F5DE5E /* LocalUpdatePackage.swift */; };
+		C9B873FDA76A5EA90A48AF07 /* UpdateWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = E66B11E541C659C5126F91C3 /* UpdateWorkspace.swift */; };
+		B3F7C3F50943098119B44B50 /* RecentUpdatePackages.swift in Sources */ = {isa = PBXBuildFile; fileRef = C669D9D9E98B163AABFE50D0 /* RecentUpdatePackages.swift */; };
+		4D463947ABFC8DACBB33F36A /* AppDataFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A89DC8A58C98C5C05DB18F1D /* AppDataFiles.swift */; };
+		C159A061033AD65AE02ECD41 /* SleepService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B48DE956E61C4DFE9CAEBCD8 /* SleepService.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -38,6 +45,13 @@
 			remoteGlobalIDString = AD49525DA12890742EA8E805;
 			remoteInfo = StatusBarCore;
 		};
+		7FEF2D50EBA1D76688EAA945 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 244210E48437B6556980A702 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DD61A9DA4DAB338756ED9149;
+			remoteInfo = NetRateUpdater;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -52,15 +66,16 @@
 			name = "Embed LaunchDaemon Plist";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		A8AAA957D8C840B38267B03E /* Embed Sleep Helper */ = {
+		A8AAA957D8C840B38267B03E /* Embed Helpers */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
 			dstPath = "";
 			dstSubfolderSpec = 6;
 			files = (
-				A05220D394A547B49E59AD93 /* NetRateSleepHelper in Embed Sleep Helper */,
+				A05220D394A547B49E59AD93 /* NetRateSleepHelper in Embed Helpers */,
+				8E1A3E8E72EE1A5404FEE526 /* NetRateUpdater in Embed Helpers */,
 			);
-			name = "Embed Sleep Helper";
+			name = "Embed Helpers";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -76,6 +91,12 @@
 		89E68A8D924043CBA8D9F428 /* SleepHelperLifetime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SleepHelperLifetime.swift; path = Sources/SystemSleep/SleepHelperLifetime.swift; sourceTree = SOURCE_ROOT; };
 		CBC93892ED134FFEB454AED9 /* NetRateSleepHelper */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; path = NetRateSleepHelper; sourceTree = BUILT_PRODUCTS_DIR; };
 		E23EF4DFD8458EBA92BF9064 /* libStatusBarCore.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libStatusBarCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		C7DD6A271BEEDA539124C6C6 /* NetRateUpdater */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; path = NetRateUpdater; sourceTree = BUILT_PRODUCTS_DIR; };
+		35344F5232DD914AC1D00B01 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = main.swift; path = UpdateHelper/main.swift; sourceTree = SOURCE_ROOT; };
+		0D995F0A5750C183F2F5DE5E /* LocalUpdatePackage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = LocalUpdatePackage.swift; path = Sources/LocalUpdates/LocalUpdatePackage.swift; sourceTree = SOURCE_ROOT; };
+		E66B11E541C659C5126F91C3 /* UpdateWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = UpdateWorkspace.swift; path = Sources/LocalUpdates/UpdateWorkspace.swift; sourceTree = SOURCE_ROOT; };
+		C669D9D9E98B163AABFE50D0 /* RecentUpdatePackages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RecentUpdatePackages.swift; path = Sources/LocalUpdates/RecentUpdatePackages.swift; sourceTree = SOURCE_ROOT; };
+		A89DC8A58C98C5C05DB18F1D /* AppDataFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppDataFiles.swift; path = Sources/Persistence/AppDataFiles.swift; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -147,6 +168,7 @@
 			isa = PBXGroup;
 			children = (
 				CBC93892ED134FFEB454AED9 /* NetRateSleepHelper */,
+				C7DD6A271BEEDA539124C6C6 /* NetRateUpdater */,
 				6B6379FB623BEE82F7B82160 /* 状态栏扩展.app */,
 				4A4172557CC6CF50014428B0 /* NetRateTests.xctest */,
 				E23EF4DFD8458EBA92BF9064 /* libStatusBarCore.a */,
@@ -171,6 +193,7 @@
 				FC4A695F02A8A53A129DCB9A /* App */,
 				2EB56BE3C2D93CDAB0C52E67 /* Sources */,
 				240DD6ABA02B1E3EB3C0CD48 /* SleepHelper */,
+				C96E56C6074A3AED5E04399C /* UpdateHelper */,
 				39FDEC1194D94212B871A28B /* Tests */,
 				0A3E27B8CA818264D75C8D81 /* Products */,
 				F4B5086A68E414192EAEFF78 /* TestPlans */,
@@ -187,6 +210,18 @@
 			path = TestPlans;
 			sourceTree = "<group>";
 		};
+		C96E56C6074A3AED5E04399C /* UpdateHelper */ = {
+			isa = PBXGroup;
+			children = (
+				35344F5232DD914AC1D00B01 /* main.swift */,
+				0D995F0A5750C183F2F5DE5E /* LocalUpdatePackage.swift */,
+				E66B11E541C659C5126F91C3 /* UpdateWorkspace.swift */,
+				C669D9D9E98B163AABFE50D0 /* RecentUpdatePackages.swift */,
+				A89DC8A58C98C5C05DB18F1D /* AppDataFiles.swift */,
+			);
+			name = UpdateHelper;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -197,13 +232,14 @@
 				047DD7481B164FC1347A7F01 /* Sources */,
 				673A0E9650DF13CFF44B1884 /* Frameworks */,
 				8ECC8B5D05B79F879ACDF1A2 /* Resources */,
-				A8AAA957D8C840B38267B03E /* Embed Sleep Helper */,
+				A8AAA957D8C840B38267B03E /* Embed Helpers */,
 				570DD89477C6402D8FDD1123 /* Embed LaunchDaemon Plist */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 				C78631951368404CBE5A1D32 /* PBXTargetDependency */,
+				18AD7A8CD2C2D796D2B56B19 /* PBXTargetDependency */,
 				15645187B91DB3593E5CDDCD /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
@@ -267,6 +303,19 @@
 			productReference = CBC93892ED134FFEB454AED9 /* NetRateSleepHelper */;
 			productType = "com.apple.product-type.tool";
 		};
+		DD61A9DA4DAB338756ED9149 /* NetRateUpdater */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 347A07984BE7EAA7C980FB59 /* Build configuration list for PBXNativeTarget "NetRateUpdater" */;
+			buildPhases = (
+				4B7A3D4C1739EB5AB04A1FBD /* Sources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = NetRateUpdater;
+			productName = NetRateUpdater;
+			productReference = C7DD6A271BEEDA539124C6C6 /* NetRateUpdater */;
+			productType = "com.apple.product-type.tool";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -288,6 +337,7 @@
 			projectRoot = "";
 			targets = (
 				EA16F0BA1BA64466B7F3DAED /* NetRateSleepHelper */,
+				DD61A9DA4DAB338756ED9149 /* NetRateUpdater */,
 				7557544C4E541E5493A857EF /* NetRate */,
 				BA95863F21F825077995DD01 /* NetRateTests */,
 				AD49525DA12890742EA8E805 /* StatusBarCore */,
@@ -337,6 +387,19 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		4B7A3D4C1739EB5AB04A1FBD /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B5E3734F821C7772106459B6 /* main.swift in Sources */,
+				7C8CE02D6CA4C569F99A46EA /* LocalUpdatePackage.swift in Sources */,
+				C9B873FDA76A5EA90A48AF07 /* UpdateWorkspace.swift in Sources */,
+				B3F7C3F50943098119B44B50 /* RecentUpdatePackages.swift in Sources */,
+				4D463947ABFC8DACBB33F36A /* AppDataFiles.swift in Sources */,
+				C159A061033AD65AE02ECD41 /* SleepService.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -355,6 +418,11 @@
 			target = AD49525DA12890742EA8E805 /* StatusBarCore */;
 			targetProxy = 26A576F0763C72E0175559F9 /* PBXContainerItemProxy */;
 		};
+		18AD7A8CD2C2D796D2B56B19 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DD61A9DA4DAB338756ED9149 /* NetRateUpdater */;
+			targetProxy = 7FEF2D50EBA1D76688EAA945 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -363,7 +431,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/NetRate.entitlements;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 21;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_TESTABILITY = YES;
@@ -396,7 +464,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/NetRate.entitlements;
 				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 21;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_HARDENED_RUNTIME = YES;
 				GCC_OPTIMIZATION_LEVEL = s;
@@ -540,6 +608,32 @@
 			};
 			name = Debug;
 		};
+		AF84F4537DF7D741C371514F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				OTHER_CODE_SIGN_FLAGS = "--identifier com.smartgrey.netrate.updater";
+				OTHER_LDFLAGS = "";
+				PRODUCT_BUNDLE_IDENTIFIER = com.smartgrey.netrate.updater;
+				PRODUCT_NAME = NetRateUpdater;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		DBA197E9002806BA981F2DFD /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				OTHER_CODE_SIGN_FLAGS = "--identifier com.smartgrey.netrate.updater";
+				OTHER_LDFLAGS = "";
+				PRODUCT_BUNDLE_IDENTIFIER = com.smartgrey.netrate.updater;
+				PRODUCT_NAME = NetRateUpdater;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -584,6 +678,15 @@
 			buildConfigurations = (
 				37BA4557F9B3495C87932CF4 /* Debug */,
 				D06CBCEC0A6249EC9B84960F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		347A07984BE7EAA7C980FB59 /* Build configuration list for PBXNativeTarget "NetRateUpdater" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AF84F4537DF7D741C371514F /* Debug */,
+				DBA197E9002806BA981F2DFD /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

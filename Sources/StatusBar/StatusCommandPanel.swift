@@ -159,7 +159,8 @@ final class StatusCommandPanel: NSPanel, NSWindowDelegate {
             }
         }
         highlight(rows.first { $0.item === selected && $0.isEnabled })
-        let width = min(400, max(200, rows.map(\.preferredWidth).max() ?? 0) + margin * 2)
+        let preferredWidth = max(200, rows.map(\.preferredWidth).max() ?? 0) + margin * 2
+        let width = rows.contains(where: \.showsFilePath) ? preferredWidth : min(400, preferredWidth)
         let height = CGFloat(rows.count) * 24 + CGFloat(items.count - rows.count) * 7 + 2 * margin
         let size = NSSize(width: width, height: height)
         let area = destination.visibleFrame
@@ -380,6 +381,10 @@ private final class CommandRow: NSButton {
     private let menuFont = NSFont.menuFont(ofSize: 0)
     private var showsStateColumn: Bool { item.menu?.showsStateColumn ?? true }
     private var titleInset: CGFloat { showsStateColumn ? 27 : 9 }
+    var showsFilePath: Bool {
+        guard let url = item.representedObject as? URL else { return false }
+        return url.isFileURL && title == url.path
+    }
     var selected = false { didSet { needsDisplay = true } }
     private var shortcut: String {
         guard !item.keyEquivalent.isEmpty else { return "" }
@@ -412,7 +417,8 @@ private final class CommandRow: NSButton {
         title = item.title
         isEnabled = item.isEnabled
         toolTip = item.toolTip
-        setAccessibilityLabel(item.accessibilityLabel() ?? item.title)
+        // Querying NSMenuItem's accessibility attributes can open its native menu during layout.
+        setAccessibilityLabel((item as? StatusMenuToggleItem)?.rowLabel ?? item.title)
         setAccessibilityHelp(item.toolTip)
         if item is StatusMenuToggleItem || item.state != .off {
             setAccessibilityRole(.checkBox)
@@ -448,7 +454,7 @@ private final class CommandRow: NSButton {
         let y = floor((bounds.height - (menuFont.ascender - menuFont.descender)) / 2)
         (suffix as NSString).draw(at: NSPoint(x: bounds.maxX - 9 - suffixSize.width, y: y), withAttributes: attributes)
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingTail
+        paragraph.lineBreakMode = showsFilePath ? .byTruncatingMiddle : .byTruncatingTail
         (title as NSString).draw(in: NSRect(x: titleInset, y: y, width: max(0, bounds.width - titleInset - 17 - suffixSize.width), height: bounds.height - y),
                                  withAttributes: attributes.merging([.paragraphStyle: paragraph]) { _, next in next })
         if showsStateColumn, item.state != .off {

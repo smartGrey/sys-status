@@ -22,6 +22,9 @@ final class ApplicationLifecycleTests: XCTestCase {
         let menu = try XCTUnwrap(coordinator.stopwatch.menuItem.menu)
         XCTAssertEqual(menu.items.prefix(4).map(\.title), ["监听环境音", "网络状况", "StopWatch", "系统状态"])
         XCTAssertFalse(menu.items.contains { $0.hasSubmenu && $0.representedObject is String })
+        let settings = menu.indexOfItem(withTitle: "偏好设置")
+        XCTAssertGreaterThan(settings, 0)
+        XCTAssertEqual(menu.items.prefix(settings).last?.title, "从本地安装包升级")
         let toggle = try XCTUnwrap(menu.item(withTitle: "网络状况")?.view)
         XCTAssertTrue(toggle.accessibilityPerformPress())
         XCTAssertEqual(entry.enabledModules, [.network])
@@ -40,7 +43,7 @@ final class ApplicationLifecycleTests: XCTestCase {
         XCTAssertEqual(entry.enabledModules, [])
         let watch = coordinator.stopwatch
         watch.setEnabled(true)
-        watch.toggle(watch.presentation.focus)
+        watch.toggle(watch.presentation.readings[0].id)
         XCTAssertTrue(watch.presentation.readings[0].isRunning)
         coordinator.systemWillSleep()
         XCTAssertFalse(watch.presentation.readings[0].isRunning)

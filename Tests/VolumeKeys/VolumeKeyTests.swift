@@ -201,7 +201,7 @@ extension VolumeKeyTests {
         XCTAssertEqual(menu.items.first?.state, .on)
         XCTAssertEqual(try store.load().devices, [phones.key])
         trusted = true
-        control.menuWillOpen(menu)
+        control.menuNeedsUpdate(menu)
         second.notify?(.ready)
         XCTAssertEqual(second.starts, 1)
         XCTAssertEqual(prompts, 1)
