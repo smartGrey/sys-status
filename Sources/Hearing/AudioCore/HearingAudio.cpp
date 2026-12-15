@@ -110,6 +110,7 @@ struct HearingEngine {
     std::atomic<int32_t> lastError{0};
     hearing::MediaDucking media;
     std::atomic<bool> running{false};
+    std::atomic<unsigned> listeningMode{1}; // bit 0: automatic, bit 1: manual
     bool captureOnly=true;
 
     void error(OSStatus status) noexcept {
@@ -131,6 +132,7 @@ struct HearingEngine {
             std::isfinite(clock) && clock > .99 && clock < 1.01 ? clock : 1,
             std::memory_order_relaxed);
         const float threshold = e.threshold.load(), gain = e.gain.load(), hold = e.hold.load();
+        const auto mode = e.listeningMode.load(std::memory_order_relaxed);
         const bool useTiming = e.inputAssistance.load(std::memory_order_acquire) &&
             (time->mFlags & kAudioTimeStampHostTimeValid);
         const uint64_t bufferTime = useTiming ? AudioConvertHostTimeToNanos(time->mHostTime) : 0;
@@ -151,7 +153,7 @@ struct HearingEngine {
             if (!e.captureOnly) {
                 const auto endTime = useTiming ? bufferTime + uint64_t((i+1)*e.nanosPerSample) : 0;
                 e.monoStorage[i] = e.activity.process(x,processed,e.environment.scoreDB(),
-                    e.environment.ready(),threshold,gain,hold,useTiming ? &e.inputTimes : nullptr,endTime);
+                    e.environment.ready(),threshold,gain,hold,useTiming ? &e.inputTimes : nullptr,endTime,mode & 1,mode & 2);
             }
         }
         const float peakDB=20*std::log10(std::max(1e-6f,peak));
@@ -310,6 +312,9 @@ void HearingSetParameters(HearingEngine *e, HearingParameters p) {
     e->gain.store(std::isfinite(p.gainDB) ? std::clamp(p.gainDB,-12.f,36.f) : 6);
     e->hold.store(std::isfinite(p.holdSeconds) ? std::clamp(p.holdSeconds,.2f,3.f) : 1);
     e->reduction.store(std::isfinite(p.noiseReductionDB) ? std::clamp(p.noiseReductionDB,0.f,30.f) : 12);
+}
+void HearingSetListeningMode(HearingEngine *e, int32_t automatic, int32_t manual) {
+    if (e) e->listeningMode.store((automatic ? 1u : 0u) | (manual ? 2u : 0u), std::memory_order_relaxed);
 }
 void HearingSetOutputAllowed(HearingEngine *e, int32_t allowed) { if(e) e->media.setOutputAllowed(allowed != 0); }
 void HearingSetMediaVolumePercent(HearingEngine *e, float percent) { if(e) e->media.setRetainedPercent(percent); }

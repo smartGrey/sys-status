@@ -8,7 +8,9 @@ final class HearingController: NSObject {
     private var pendingActivation: UUID?
     private(set) var model: HearingModel?
     private var panel: HearingPanelController?
-    var savedShortcut: ShortcutBinding? { store.settings.shortcut }
+    func usesShortcut(_ key: ShortcutBinding) -> Bool {
+        HearingShortcutAction.allCases.contains { store.settings[$0] == key }
+    }
     var didUpdate: ((HearingPresentation?) -> Void)?
     var shortcutConflict: (ShortcutBinding) -> String? = { _ in nil }
     var interceptShortcut: ((ShortcutBinding) -> Bool)?
@@ -72,7 +74,7 @@ final class HearingController: NSObject {
         let model = HearingModel(store: store, shortcuts: shortcuts)
         self.model = model
         model.panelFeedback = { [weak self] in OperationFeedback(screen: self?.panel?.operationScreen) }
-        shortcuts.interceptToggle = { [weak self] binding in self?.interceptShortcut?(binding) == true }
+        shortcuts.interceptShortcut = { [weak self] binding in self?.interceptShortcut?(binding) == true }
         model.onStatusChange = { [weak self, weak model] in
             guard let self, let model, self.model === model else { return }
             self.didUpdate?(model.statusPresentation)

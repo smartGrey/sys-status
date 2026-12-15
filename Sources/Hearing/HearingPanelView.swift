@@ -50,28 +50,35 @@ struct HearingPanelView: View {
                         .buttonStyle(.plain).background(PanelControlRegion()).accessibilityLabel("关闭提示")
                 }.font(.caption).foregroundStyle(.secondary)
             }
-            Divider()
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 12) {
-                    HStack(spacing: 10) {
-                        Toggle("开启环境声透传", isOn: Binding(
-                            get: { model.preferences.enabled },
-                            set: { model.setEnabled($0) }))
-                            .toggleStyle(.switch).controlSize(.small).labelsHidden()
-                            .background(PanelControlRegion())
-                            .accessibilityLabel("开启环境声透传")
-                        Toggle(isOn: Binding(
-                            get: { model.preferences.inputAssistance },
-                            set: { model.setInputAssistance($0) })) {
-                            Text("键鼠辅助过滤").font(.system(size: 11))
-                        }
-                        .toggleStyle(.checkbox).controlSize(.small)
-                        .background(PanelControlRegion())
-                        .help("返听时参考按键和点击的时刻，减少误触发。")
+                Divider().padding(.bottom, 4)
+                Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 2) {
+                    GridRow {
+                        actionLabel("自动监听")
+                        Spacer(minLength: 0)
+                        ShortcutView(controller: model.shortcuts, action: .toggle).background(PanelControlRegion())
+                        Toggle("自动监听", isOn: Binding(get: { model.preferences.enabled }, set: { model.setEnabled($0) }))
+                            .controlSize(.mini).fixedSize()
+                            .accessibilityLabel("自动监听").background(PanelControlRegion())
                     }
-                    Spacer(minLength: 0)
-                    ShortcutView(controller: model.shortcuts).background(PanelControlRegion())
+                    GridRow {
+                        actionLabel("按住透传")
+                        Spacer(minLength: 0)
+                        ShortcutView(controller: model.shortcuts, action: .hold).background(PanelControlRegion())
+                    }
+                    GridRow {
+                        actionLabel("键鼠辅助过滤")
+                        Spacer(minLength: 0)
+                        Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                        Toggle("键鼠辅助过滤", isOn: Binding(get: { model.preferences.inputAssistance }, set: model.setInputAssistance))
+                            .controlSize(.mini).fixedSize()
+                            .accessibilityLabel("键鼠辅助过滤")
+                            .background(PanelControlRegion())
+                            .help("参考按键和点击的时刻，减少自动监听的误触发。")
+                    }
                 }
+                .labelsHidden()
+                .toggleStyle(.switch).controlSize(.small)
                 inputTimingStatus
                 ShortcutMessage(controller: model.shortcuts)
             }
@@ -84,6 +91,10 @@ struct HearingPanelView: View {
         .fixedSize(horizontal: false, vertical: true)
         .tint(Palette.accent)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { onContentSizeChange($0) }
+    }
+
+    private func actionLabel(_ title: String) -> some View {
+        Text(title).font(.system(size: 12)).frame(minHeight: 26)
     }
 
     @ViewBuilder
@@ -203,16 +214,18 @@ struct HearingPanelView: View {
 private struct ShortcutMessage: View {
     @ObservedObject var controller: HearingShortcutController
     var body: some View {
-        if let message = controller.message {
-            HStack(alignment: .top, spacing: 6) {
-                Text(message).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if controller.binding != nil && !controller.isRegistered && !controller.isRecording {
-                    Button("重试") { controller.retryIfNeeded() }.font(.caption).buttonStyle(.plain)
+        ForEach(HearingShortcutAction.allCases, id: \.self) { action in
+            if let message = controller.messages[action] {
+                HStack(alignment: .top, spacing: 6) {
+                    Text(action.title + " · " + message).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if controller.binding(action) != nil && !controller.registered.contains(action) && !controller.isRecording {
+                        Button("重试") { controller.retryIfNeeded() }.font(.caption).buttonStyle(.plain)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .background(PanelControlRegion())
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .background(PanelControlRegion())
         }
     }
 }

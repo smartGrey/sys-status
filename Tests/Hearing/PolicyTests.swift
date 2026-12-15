@@ -46,6 +46,23 @@ final class PolicyTests: XCTestCase {
     func testDifferentPortDoesNotInheritTrust() {
         XCTAssertEqual(decide(preferences(output(source: 1)), [output(source: 2)]), .stopped(.notAllowed("耳机")))
     }
+    func testManualRouteWhileAutomaticIsOffRequiresPermissionAndAllowedOutput() {
+        let device = output()
+        var prefs = preferences(device)
+        prefs.enabled = false
+        let catalog = DeviceCatalog(input: microphone, outputs: [device], defaultOutputID: device.id)
+        func route(holding: Bool, authorized: Bool = true, sleeping: Bool = false) -> RouteDecision {
+            RoutePolicy.decide(prefs, catalog: catalog, authorized: authorized, sleeping: sleeping,
+                               calibrating: false, manual: holding)
+        }
+        XCTAssertEqual(route(holding: false), .stopped(.disabled))
+        XCTAssertEqual(route(holding: true), .run(.init(input: microphone, output: device)))
+        XCTAssertEqual(route(holding: true, authorized: false), .stopped(.permission))
+        XCTAssertEqual(route(holding: true, sleeping: true), .stopped(.sleeping))
+        prefs.allowed = []
+        XCTAssertEqual(route(holding: true), .stopped(.notAllowed(device.name)))
+    }
+
     func testCalibrationCapturesOnlyAndDoesNotRequireOutput() {
         XCTAssertEqual(decide(HearingPreferences(), [], current: 0, calibrating: true),
                        .run(.init(input: microphone, output: nil)))

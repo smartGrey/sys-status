@@ -65,6 +65,87 @@
     times.clear();
     XCTAssertFalse(times.near(170000000));
 }
+- (void)testConfirmedSoundsCanReopenBrieflyAcrossSoundTypes {
+    const hearing::SoundFrame origin{.8f,18,-34,4,0,18}, quiet{0,0,-63,4,0,0};
+    const hearing::SoundFrame voice{.75f,11,-36,4,0,15}, tone{0,14,-36,4,1450,14};
+    const hearing::SoundFrame noise{0,14,-36,5,0,14,true}, click{.05f,18,-32,17,0,16};
+    // Base 15 dB. Each of these three events misses its ordinary opening criterion by 1 dB.
+    for (const auto &weak : {voice,tone,noise}) {
+        for (int gap : {75,205}) {
+            hearing::ActivityGate gate;
+            for (int i=0;i<30;++i) gate.advance(origin,15,.2f,false);
+            for (int i=0;i<20+gap;++i) gate.advance(quiet,15,.2f,false);
+            bool reopened = false;
+            for (int i=0;i<35;++i) reopened |= gate.advance(weak,15,.2f,false);
+            XCTAssertEqual(reopened,gap==75);
+            // Even a weak voice that sustained an assisted opening cannot earn another window.
+            for (int i=0;i<225;++i) gate.advance(quiet,15,.2f,false);
+            for (int i=0;i<30;++i) XCTAssertFalse(gate.advance(weak,15,.2f,false));
+        }
+    }
+    hearing::ActivityGate gate;
+    for (int i=0;i<30;++i) gate.advance(origin,15,.2f,false);
+    for (int i=0;i<25;++i) gate.advance(quiet,15,.2f,false);
+    for (int i=0;i<160;++i) XCTAssertFalse(gate.advance(i%8==0 ? click : quiet,15,.2f,true));
+}
+
+- (void)testAssistedOpeningCannotRearmAndPreviewCannotEarnWindow {
+    hearing::ActivityGate gate;
+    const hearing::SoundFrame confirm{.8f,19,-35,5,0,18}, weak{0,13,-35,5,0,13,true};
+    const hearing::SoundFrame quiet{0,0,-60,5,0,0}, preview{.17f,16,-36,4,0,16};
+    auto frames = [&](hearing::SoundFrame frame,int count) {
+        bool opened=false;
+        for (int i=0;i<count;++i) opened |= gate.advance(frame,15,.2f,false);
+        return opened;
+    };
+    XCTAssertTrue(frames(preview,6));
+    frames(quiet,25);
+    XCTAssertFalse(frames(weak,25));
+    XCTAssertTrue(frames(confirm,25));
+    frames(quiet,24);
+    // Allow the existing repeated-impact veto and 20-frame confirmation to elapse.
+    XCTAssertTrue(frames(weak,55));
+    frames(quiet,30);
+    XCTAssertFalse(frames(weak,55));
+    XCTAssertTrue(frames(confirm,25));
+    frames(quiet,24);
+    XCTAssertTrue(frames(weak,55));
+}
+
+- (void)testMultipleQuietResponsesShareTheOriginalTwoSecondDeadline {
+    hearing::ActivityGate gate;
+    const hearing::SoundFrame strong{.8f,19,-35,5,0,18}, quiet{0,0,-60,4,0,0};
+    const hearing::SoundFrame soft{.8f,11.5f,-38,4,0,14};
+    auto frames = [&](hearing::SoundFrame frame,int count) {
+        bool opened = false;
+        for (int i=0;i<count;++i) opened |= gate.advance(frame,15,.2f,false);
+        return opened;
+    };
+    XCTAssertTrue(frames(strong,30));
+    frames(quiet,25);
+    XCTAssertTrue(frames(soft,8));
+    frames(quiet,65);
+    XCTAssertTrue(frames(soft,8));
+    // A second relaxed opening must not restart the original two-second clock.
+    frames(quiet,118);
+    XCTAssertFalse(frames(soft,8));
+}
+
+- (void)testManualPassOpensDuringLearningAndReleasesWithoutAutomaticHold {
+    hearing::SoundActivity activity;
+    XCTAssertTrue(activity.prepare(48000));
+    auto process = [&](int samples,bool ready,bool automatic,bool held) {
+        for(int i=0;i<samples;++i)
+            activity.process(0,.1f,0,ready,15,0,3,nullptr,0,automatic,held);
+        return activity.envelope();
+    };
+    XCTAssertEqual(process(960,false,true,false),0);
+    XCTAssertEqualWithAccuracy(process(960,false,false,true),1,.001f);
+    XCTAssertEqual(process(6000,false,false,false),0);
+    XCTAssertEqualWithAccuracy(process(960,true,true,true),1,.001f);
+    XCTAssertEqual(process(6000,true,true,false),0);
+}
+
 - (void)testEnvelopeChangesAreBounded {
     hearing::Gate gate; gate.prepare(48000);
     float previous=0;

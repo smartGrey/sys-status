@@ -46,6 +46,7 @@ void HearingDestroy(HearingEngine *);
 int32_t HearingStart(HearingEngine *, uint32_t inputDevice, uint32_t outputDevice);
 void HearingStop(HearingEngine *);
 void HearingSetParameters(HearingEngine *, HearingParameters);
+void HearingSetListeningMode(HearingEngine *, int32_t automatic, int32_t manual);
 void HearingSetOutputAllowed(HearingEngine *, int32_t allowed);
 // Other audio on the playback device. 100 releases ducking; 0 mutes it while passing.
 void HearingSetMediaVolumePercent(HearingEngine *, float percent);

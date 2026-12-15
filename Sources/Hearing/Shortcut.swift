@@ -26,6 +26,7 @@ extension ShortcutBinding {
 
 @MainActor
 protocol HotKeyRegistering: AnyObject {
+    var onPress: (() -> Void)? { get set }
     var onRelease: (() -> Void)? { get set }
     func register(_ binding: ShortcutBinding) -> String?
     func unregister()
@@ -35,9 +36,11 @@ protocol HotKeyRegistering: AnyObject {
 /// All lifecycle operations and callbacks run on the main event loop.
 @MainActor
 final class SystemHotKey: HotKeyRegistering {
+    var onPress: (() -> Void)?
     var onRelease: (() -> Void)?
     private var hotKey: EventHotKeyRef?
     private var handler: EventHandlerRef?
+    private static var nextID: UInt32 = 0
     private var serial: UInt32 = 0
     private var pressed = false
     private let signature: OSType = 0x48454152
@@ -58,7 +61,8 @@ final class SystemHotKey: HotKeyRegistering {
             }
         }, types.count, &types, Unmanaged.passUnretained(self).toOpaque(), &handler)
         guard installed == noErr else { return "快捷键服务暂不可用（\(installed)）。" }
-        serial &+= 1
+        Self.nextID &+= 1
+        serial = Self.nextID
         let result = RegisterEventHotKey(UInt32(binding.keyCode), binding.modifiers,
                                          EventHotKeyID(signature: signature, id: serial),
                                          GetApplicationEventTarget(), OptionBits(kEventHotKeyExclusive), &hotKey)
@@ -73,8 +77,9 @@ final class SystemHotKey: HotKeyRegistering {
         guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                                 nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr,
               hotKey != nil, id.signature == signature, id.id == serial else { return OSStatus(eventNotHandledErr) }
-        if GetEventKind(event) == UInt32(kEventHotKeyPressed) { pressed = true }
-        else if GetEventKind(event) == UInt32(kEventHotKeyReleased) {
+        if GetEventKind(event) == UInt32(kEventHotKeyPressed) {
+            if !pressed { pressed = true; onPress?() }
+        } else if GetEventKind(event) == UInt32(kEventHotKeyReleased) {
             let shouldFire = pressed; pressed = false
             if shouldFire { onRelease?() }
         }
@@ -87,104 +92,182 @@ final class SystemHotKey: HotKeyRegistering {
     }
 }
 
+enum HearingShortcutAction: CaseIterable {
+    case toggle, hold
+
+    var title: String {
+        switch self {
+        case .toggle: "切换自动监听"
+        case .hold: "按住透传"
+        }
+    }
+}
+
 @MainActor
 final class HearingShortcutController: ObservableObject {
-    @Published private(set) var binding: ShortcutBinding?
-    @Published private(set) var isRecording = false
-    @Published private(set) var isRegistered = false
-    @Published private(set) var message: String?
+    @Published private(set) var recording: HearingShortcutAction?
+    @Published private(set) var registered: Set<HearingShortcutAction> = []
+    @Published private(set) var messages: [HearingShortcutAction: String] = [:]
     @Published private(set) var recordingModifiers: UInt32 = 0
+    var isRecording: Bool { recording != nil }
     var onToggle: (() -> Void)?
-    var interceptToggle: ((ShortcutBinding) -> Bool)?
+    var onHold: ((Bool) -> Void)?
+    var interceptShortcut: ((ShortcutBinding) -> Bool)?
     private let store: HearingStore
     private let conflict: (ShortcutBinding) -> String?
-    private let registration: any HotKeyRegistering
+    private let toggleKey: any HotKeyRegistering
+    private let holdKey: any HotKeyRegistering
+    private var holding = false
     private var sleeping = false, stopped = false
     private var layoutObserver: NSObjectProtocol?
+
     init(store: HearingStore, registration: any HotKeyRegistering = SystemHotKey(),
+         holdRegistration: any HotKeyRegistering = SystemHotKey(),
          conflict: @escaping (ShortcutBinding) -> String? = { _ in nil }) {
         self.store = store
-        self.registration = registration
         self.conflict = conflict
-        binding = store.settings.shortcut
-        self.registration.onRelease = { [weak self] in
-            guard let self, !self.isRecording, !self.sleeping, !self.stopped, self.isRegistered else { return }
-            if let binding = self.binding, self.interceptToggle?(binding) == true { return }
+        toggleKey = registration
+        holdKey = holdRegistration
+        toggleKey.onRelease = { [weak self] in
+            guard let self, self.canPerform(.toggle) else { return }
             self.onToggle?()
         }
-        if binding != nil { restore() }
+        holdKey.onPress = { [weak self] in
+            guard let self, !self.holding, self.canPerform(.hold) else { return }
+            self.holding = true
+            self.onHold?(true)
+        }
+        holdKey.onRelease = { [weak self] in self?.releaseHold() }
+        retryIfNeeded()
         layoutObserver = DistributedNotificationCenter.default().addObserver(
             forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main
         ) { [weak self] _ in Task { @MainActor in self?.objectWillChange.send() } }
     }
-    var title: String {
-        if isRecording { return recordingModifiers == 0 ? "按下快捷键…" : ShortcutBinding.modifierSymbols(recordingModifiers) + " …" }
-        return binding?.display ?? "设置快捷键"
+
+    private func service(_ action: HearingShortcutAction) -> any HotKeyRegistering {
+        action == .toggle ? toggleKey : holdKey
     }
-    func beginRecording() {
-        guard !sleeping, !stopped, !isRecording else { return }
-        registration.unregister(); isRegistered = false; message = nil; isRecording = true
+
+    func binding(_ action: HearingShortcutAction) -> ShortcutBinding? { store.settings[action] }
+
+    private func canPerform(_ action: HearingShortcutAction) -> Bool {
+        guard !isRecording, !sleeping, !stopped, registered.contains(action), let key = binding(action)
+        else { return false }
+        return interceptShortcut?(key) != true
+    }
+
+    private func releaseHold() {
+        guard holding else { return }
+        holding = false
+        onHold?(false)
+    }
+
+    func title(_ action: HearingShortcutAction) -> String {
+        if recording == action {
+            return recordingModifiers == 0 ? "按下快捷键…" : ShortcutBinding.modifierSymbols(recordingModifiers) + " …"
+        }
+        return binding(action)?.display ?? "设置快捷键"
+    }
+
+    func beginRecording(_ action: HearingShortcutAction) {
+        guard !sleeping, !stopped, recording != action else { return }
+        suspendRegistrations()
+        recording = action
+        messages.removeAll()
         recordingModifiers = ShortcutBinding.carbonModifiers(NSEvent.modifierFlags)
     }
+
     func updateRecordingModifiers(_ flags: NSEvent.ModifierFlags) {
         guard isRecording else { return }
         recordingModifiers = ShortcutBinding.carbonModifiers(flags)
     }
+
     func accept(_ candidate: ShortcutBinding) {
-        guard isRecording else { return }
-        if let error = candidate.hearingValidationError { message = error; return }
-        if let error = conflict(candidate) ?? registration.register(candidate) { message = error; return }
+        guard let action = recording else { return }
+        if let error = candidate.hearingValidationError { messages[action] = error; return }
+        if let other = HearingShortcutAction.allCases.first(where: { $0 != action && binding($0) == candidate }) {
+            messages[action] = "已用于" + other.title
+            return
+        }
+        if let error = conflict(candidate) ?? service(action).register(candidate) { messages[action] = error; return }
         do {
-            try store.update { $0.shortcut = candidate }
-            binding = candidate; isRegistered = true; isRecording = false; message = nil
+            try store.update { $0[action] = candidate }
+            registered.insert(action)
+            messages[action] = nil
+            recording = nil
+            retryIfNeeded()
         } catch {
-            registration.unregister()
-            message = "快捷键未能保存，请重试。"
+            service(action).unregister()
+            messages[action] = "快捷键未能保存，请重试。"
         }
     }
+
     func cancelRecording() {
-        guard isRecording else { return }
-        isRecording = false; message = nil; restore()
+        guard let action = recording else { return }
+        recording = nil
+        messages[action] = nil
+        retryIfNeeded()
     }
-    func clear() {
-        registration.unregister(); isRegistered = false; isRecording = false
+
+    func clear(_ action: HearingShortcutAction) {
+        suspendRegistrations()
+        recording = nil
         do {
-            try store.update { $0.shortcut = nil }
-            binding = nil; message = nil
+            try store.update { $0[action] = nil }
+            messages[action] = nil
         } catch {
-            restore()
-            message = "快捷键未能清除，请重试。"
+            retryIfNeeded()
+            messages[action] = "快捷键未能清除，请重试。"
+            return
+        }
+        retryIfNeeded()
+    }
+
+    private func suspendRegistrations() {
+        releaseHold()
+        toggleKey.unregister()
+        holdKey.unregister()
+        registered.removeAll()
+    }
+
+    func retryIfNeeded() {
+        guard !sleeping, !stopped, !isRecording else { return }
+        for action in HearingShortcutAction.allCases where !registered.contains(action) {
+            guard let key = binding(action) else { continue }
+            messages[action] = conflict(key) ?? service(action).register(key)
+            if messages[action] == nil { registered.insert(action) }
         }
     }
-    func retryIfNeeded() {
-        if binding != nil && !isRegistered && !isRecording && !sleeping && !stopped { restore() }
-    }
+
     func setSleeping(_ value: Bool) {
-        sleeping = value; isRecording = false
-        registration.unregister(); isRegistered = false
-        if !value { restore() }
+        sleeping = value
+        recording = nil
+        suspendRegistrations()
+        if !value { retryIfNeeded() }
     }
+
     // Return false only for Tab, which must continue through the responder chain.
     func handleRecordingKey(_ event: NSEvent) -> Bool {
-        guard isRecording else { return false }
+        guard let action = recording else { return false }
         if event.isARepeat { return true }
         let candidate = ShortcutBinding(event: event)
         if candidate.modifiers == 0 {
             if event.keyCode == 53 { cancelRecording(); return true }
-            if event.keyCode == 51 || event.keyCode == 117 { clear(); return true }
+            if event.keyCode == 51 || event.keyCode == 117 { clear(action); return true }
         }
         if event.keyCode == 48 && (candidate.modifiers == 0 || candidate.modifiers == UInt32(shiftKey)) {
             cancelRecording(); return false
         }
         accept(candidate); return true
     }
-    private func restore() {
-        guard let binding, !sleeping, !stopped else { return }
-        message = conflict(binding) ?? registration.register(binding); isRegistered = message == nil
-    }
+
     func shutdown() {
-        stopped = true; isRecording = false; isRegistered = false; registration.unregister()
-        registration.onRelease = nil
+        stopped = true
+        recording = nil
+        suspendRegistrations()
+        holdKey.onPress = nil
+        holdKey.onRelease = nil
+        toggleKey.onRelease = nil
         if let layoutObserver { DistributedNotificationCenter.default().removeObserver(layoutObserver); self.layoutObserver = nil }
     }
 }

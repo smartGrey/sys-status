@@ -14,6 +14,7 @@ final class HearingModel: ObservableObject {
     private(set) var prominenceDB: Double = 0
     @Published private(set) var environmentReady = false
     @Published private(set) var mediaVolumeUnavailable = false
+    private(set) var manualHeld = false
     private(set) var envelope: Float = 0
     @Published private(set) var starting = false
     @Published private(set) var errorMessage: String?
@@ -65,6 +66,7 @@ final class HearingModel: ObservableObject {
         self.handle = handle
         self.inputTiming = InputTimingMonitor(handle: handle)
         self.backend = AudioBackend(handle: handle)
+        shortcuts.onHold = { [weak self] in self?.setManualHeld($0) }
         shortcuts.onToggle = { [weak self] in
             guard let self else { return }
             self.setEnabled(!self.preferences.enabled, feedback: .shortcut)
@@ -75,24 +77,16 @@ final class HearingModel: ObservableObject {
         guard !shuttingDown else { return }
         handle.configure(preferences)
         registry.emergencyMute = { [handle] in handle.mute() }
-        registry.onInvalidation = { [weak self] in
+        registry.onInvalidation = { [weak self] routeMayHaveDisconnected in
             guard let self, !self.shuttingDown else { return }
             if self.activeCalibration != 0 { self.cancelCalibration(restore: false) }
+            if routeMayHaveDisconnected { self.manualHeld = false; self.publishListeningMode() }
             self.revision &+= 1
             self.inputTiming.stop()
             self.needsForceRestart = true
             self.starting = true
         }
-        registry.onChange = { [weak self] catalog in
-            guard let self, !self.shuttingDown else { return }
-            if self.activeCalibration != 0 && self.catalog != catalog { self.cancelCalibration(restore: false) }
-            self.catalog = catalog
-            self.updateRememberedNames()
-            let force = self.needsForceRestart
-            self.needsForceRestart = false
-            self.retryCount = 0
-            self.reconcile(force: force)
-        }
+        registry.onChange = { [weak self] in self?.updateDevices($0) }
         registry.start()
         let center = NSWorkspace.shared.notificationCenter
         notifications.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
@@ -107,6 +101,21 @@ final class HearingModel: ObservableObject {
         })
         reconcile()
     }
+    func updateDevices(_ next: DeviceCatalog) {
+        guard !shuttingDown else { return }
+        if activeCalibration != 0 && catalog != next { cancelCalibration(restore: false) }
+        if catalog.currentOutput?.key != next.currentOutput?.key || catalog.defaultOutputID != next.defaultOutputID ||
+            catalog.input?.id != next.input?.id {
+            manualHeld = false
+        }
+        catalog = next
+        updateRememberedNames()
+        let force = needsForceRestart
+        needsForceRestart = false
+        retryCount = 0
+        reconcile(force: force)
+    }
+
     var statusPresentation: HearingPresentation {
         .init(icon: .init(enabled: isListening || calibrating,
                           passing: isListening && !calibrating && envelope > 0.001,
@@ -139,13 +148,14 @@ final class HearingModel: ObservableObject {
     }
     var decision: RouteDecision {
         RoutePolicy.decide(preferences, catalog: catalog, authorized: permission == .authorized,
-                           sleeping: sleeping, calibrating: calibrating)
+                           sleeping: sleeping, calibrating: calibrating, manual: manualHeld)
     }
     var statusTitle: String {
         if calibrating { return "测量背景音" }
         if errorMessage != nil { return "音频暂不可用" }
         if case .stopped(let reason) = decision { return reason.title }
         if starting { return "正在连接" }
+        if manualHeld { return "手动透传中" }
         if !environmentReady { return "适应环境…" }
         return envelope > 0.001 ? "环境声透传中" : "正在聆听"
     }
@@ -160,21 +170,61 @@ final class HearingModel: ObservableObject {
         rows += preferences.allowed.filter { !connected.contains($0.key) }
         return rows
     }
+    func setManualHeld(_ held: Bool) {
+        guard !shuttingDown, manualHeld != held else { return }
+        if held {
+            guard !sleeping, activeCalibration == 0, !needsForceRestart else { return }
+            if !isListening { refresh() }
+        }
+        let previous = decision
+        manualHeld = held
+        if held, case .stopped(let reason) = decision,
+           !(reason == .permission && permission == .notDetermined) {
+            manualHeld = false
+            OperationFeedback.shortcut.show(reason.title)
+            return
+        }
+        applyListeningChange(from: previous)
+        if held { requestListeningPermissionIfNeeded() }
+    }
+
     func setEnabled(_ enabled: Bool, feedback: OperationFeedback? = nil) {
         guard !shuttingDown, preferences.enabled != enabled else { return }
-        if enabled { registry.refresh() }
+        if enabled { refresh() }
+        let previous = decision
         preferences.enabled = enabled
         cancelCalibration(restore: false)
-        if persist() { (feedback ?? panelFeedback()).show(enabled ? "环境声透传开关已开启" : "环境声透传开关已关闭") }
+        if persist() { (feedback ?? panelFeedback()).show(enabled ? "自动监听已开启" : "自动监听已关闭") }
         retryCount = 0
-        if enabled {
-            Task { @MainActor in
-                await ensurePermission()
-                reconcile()
-            }
-        }
-        reconcile()
+        applyListeningChange(from: previous)
+        if enabled { requestListeningPermissionIfNeeded() }
     }
+
+    private func requestListeningPermissionIfNeeded() {
+        guard permission == .notDetermined, !requestedPermission else { return }
+        Task { @MainActor in
+            guard !shuttingDown, preferences.enabled || manualHeld, !requestedPermission else { return }
+            await ensurePermission()
+            guard !shuttingDown, preferences.enabled || manualHeld else { return }
+            reconcile()
+        }
+    }
+
+    private func publishListeningMode() {
+        HearingSetListeningMode(handle.pointer, preferences.enabled ? 1 : 0, manualHeld ? 1 : 0)
+    }
+
+    private func applyListeningChange(from previous: RouteDecision) {
+        if previous != decision || errorMessage != nil {
+            reconcile()
+        } else {
+            // Holding/releasing on an already running route must not interrupt audio.
+            publishListeningMode()
+            updateInputTiming()
+            synchronizePresentation()
+        }
+    }
+
     func setInputAssistance(_ enabled: Bool) {
         guard !shuttingDown, enabled != preferences.inputAssistance else { return }
         preferences.inputAssistance = enabled
@@ -185,7 +235,7 @@ final class HearingModel: ObservableObject {
 
     private func updateInputTiming(force: Bool = false) {
         let status = inputTiming.update(enabled: preferences.inputAssistance,
-            listening: !shuttingDown && isListening && !calibrating && !sleeping, force: force)
+            listening: !shuttingDown && preferences.enabled && isListening && !calibrating && !sleeping, force: force)
         if status != inputTimingStatus { inputTimingStatus = status }
     }
 
@@ -220,7 +270,12 @@ final class HearingModel: ObservableObject {
     }
     func refresh() {
         guard !shuttingDown else { return }
-        permission = authorization()
+        let current = authorization()
+        if current != permission {
+            permission = current
+            if permission != .authorized { cancelCalibration(restore: false) }
+            reconcile(force: true)
+        }
         registry.refresh()
     }
     func retry() {
@@ -256,6 +311,7 @@ final class HearingModel: ObservableObject {
             guard !shuttingDown, !calibrating, !sleeping, permission == .authorized else { return }
             guard catalog.input != nil else { notice = "找不到可用的 MacBook 内置麦克风。"; return }
             handle.mute()
+            manualHeld = false
             calibrationSequence &+= 1; activeCalibration = calibrationSequence
             HearingRequestCalibration(handle.pointer, activeCalibration)
             calibrationRequested = Date(); calibrationProgress = 0; calibrating = true
@@ -309,6 +365,7 @@ final class HearingModel: ObservableObject {
     private func setSleeping(_ value: Bool) {
         guard !shuttingDown else { return }
         sleeping = value
+        if value { manualHeld = false }
         shortcuts.setSleeping(value)
         if value { cancelCalibration(restore: false); HearingInvalidateEnvironment(handle.pointer) }
         reconcile(force: true)
@@ -316,7 +373,11 @@ final class HearingModel: ObservableObject {
     private func reconcile(force: Bool = false) {
         guard !shuttingDown else { return }
         retryTask?.cancel()
-        handle.mute(); revision &+= 1
+        handle.mute()
+        if manualHeld, case .stopped(let reason) = decision,
+           !(reason == .permission && permission == .notDetermined) { manualHeld = false }
+        publishListeningMode()
+        revision &+= 1
         let token = revision, expected = decision
         errorMessage = nil; healthySince = nil
         let route: EngineRoute?
@@ -328,6 +389,7 @@ final class HearingModel: ObservableObject {
         synchronizePresentation()
         handle.configure(preferences)
         Task { @MainActor [weak self, backend] in
+            guard self?.revision == token else { return }
             let result = await backend.apply(route, generation: token, force: force)
             guard let self, !self.shuttingDown, token == self.revision else { return }
             self.starting = false
@@ -345,6 +407,8 @@ final class HearingModel: ObservableObject {
     }
     private func failed(_ code: Int32) {
         handle.mute()
+        manualHeld = false
+        publishListeningMode()
         logger.error("Audio failure \(code), attempt \(self.retryCount)")
         if calibrating {
             cancelCalibration(restore: false)
@@ -419,6 +483,8 @@ final class HearingModel: ObservableObject {
     func shutdown() -> Task<Void, Never> {
         // Mute and detach synchronously before another feature can own the hardware.
         shuttingDown = true; revision &+= 1
+        manualHeld = false
+        HearingSetListeningMode(handle.pointer, 0, 0)
         HearingRequestCalibration(handle.pointer, 0)
         inputTiming.stop()
         shortcuts.shutdown()

@@ -189,7 +189,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
             stopwatch?.owner(of: key).map { key.stopwatchLabel + " 已用于秒表" + $0.title }
         }
         stopwatch.hearingUsesShortcut = { [weak hearing] key in
-            hearing?.savedShortcut == key
+            hearing?.usesShortcut(key) == true
         }
         stopwatch.interceptShortcut = { [weak hearing] key in
             guard let shortcuts = hearing?.model?.shortcuts, shortcuts.isRecording else { return false }

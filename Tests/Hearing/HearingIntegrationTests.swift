@@ -59,7 +59,7 @@ final class HearingIntegrationTests: XCTestCase {
         XCTAssertFalse(tool.model === first)
         XCTAssertEqual(tool.model?.preferences.noiseReductionDB, 26)
         XCTAssertEqual(tool.model?.preferences.mediaVolumePosition, 20)
-        XCTAssertNil(tool.model?.shortcuts.binding)
+        XCTAssertNil(tool.model?.shortcuts.binding(.toggle))
         try tool.setEnabled(false)
         await tool.stop()?.value
         XCTAssertNil(tool.model)
@@ -67,6 +67,54 @@ final class HearingIntegrationTests: XCTestCase {
         try restored.load()
         XCTAssertFalse(restored.settings.enabled)
         XCTAssertEqual(restored.settings.audio, store.settings.audio)
+    }
+
+    func testReleaseOrUnplugDuringManualStartupCancelsThePendingRoute() async throws {
+        let store = fixture()
+        defer { try? FileManager.default.removeItem(at: store.url.deletingLastPathComponent()) }
+        let device = AudioDevice(id: 987654, key: .init(uid: "fixture", source: 0), name: "耳机", kind: "USB",
+                                 inputChannels: 1, outputChannels: 2, rate: 48000, bufferFrames: 512, rejection: nil)
+        let catalog = DeviceCatalog(input: device, outputs: [device], defaultOutputID: device.id)
+        try store.update { $0.audio.allowed = [.init(key: device.key, name: device.name, kind: device.kind)] }
+        let model = HearingModel(store: store, shortcuts: HearingShortcutController(store: store), authorization: { .authorized })
+        model.updateDevices(catalog)
+        model.setManualHeld(true)
+        XCTAssertTrue(model.starting)
+        XCTAssertEqual(model.decision, .run(.init(input: device, output: device)))
+        XCTAssertFalse(store.settings.audio.enabled)
+        model.setManualHeld(false)
+        XCTAssertFalse(model.starting)
+        XCTAssertEqual(model.decision, .stopped(.disabled))
+
+        model.setManualHeld(true)
+        model.updateDevices(DeviceCatalog())
+        model.updateDevices(catalog)
+        XCTAssertFalse(model.manualHeld)
+        XCTAssertEqual(model.decision, .stopped(.disabled))
+        for _ in 0..<5 { await Task.yield() }
+        XCTAssertEqual(model.handle.snapshot().running, 0)
+        XCTAssertNil(model.errorMessage)
+        await model.shutdown().value
+    }
+
+    func testPermissionCompletingAfterKeyUpCannotStartManualAudio() async throws {
+        let store = fixture()
+        let shortcuts = HearingShortcutController(store: store)
+        var granted = false
+        var request: CheckedContinuation<Bool,Never>?
+        let model = HearingModel(store: store, shortcuts: shortcuts, authorization: { granted ? .authorized : .notDetermined },
+                                 requestAccess: { await withCheckedContinuation { request = $0 } })
+        model.setManualHeld(true)
+        for _ in 0..<100 where request == nil { await Task.yield() }
+        let pending = try XCTUnwrap(request)
+        model.setManualHeld(false)
+        granted = true
+        pending.resume(returning: true)
+        for _ in 0..<5 { await Task.yield() }
+        XCTAssertEqual(model.decision, .stopped(.disabled))
+        XCTAssertFalse(model.manualHeld)
+        XCTAssertEqual(model.handle.snapshot().running, 0)
+        await model.shutdown().value
     }
 
     func testPermissionCompletingAfterShutdownCannotStartCalibration() async throws {
@@ -194,6 +242,49 @@ extension HearingIntegrationTests {
         }
     }
 
+    func testShortcutControlsAlignAndRemainClickableWithDifferentBindings() async throws {
+        let store = HearingStore(url: AppDataFile.hearing.url(in: try temporaryDirectory()))
+        try store.update {
+            $0.shortcut = .init(keyCode: 90, modifiers: 0)
+            $0.audio.allowed = [.init(key: .init(uid: "fixture", source: nil), name: "耳机", kind: "USB")]
+        }
+        let keys = HearingShortcutController(store: store)
+        let model = HearingModel(store: store, shortcuts: keys, authorization: { .denied })
+        let host = NSHostingView(rootView: HearingPanelView(model: model, contentWidth: 360) { _ in })
+        let size = NSSize(width: 360, height: host.fittingSize.height + PanelChrome.headerHeight)
+        let window = StatusPanelWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless,
+                                       backing: .buffered, defer: false)
+        let chrome = PanelChrome(title: "监听环境音", body: host, window: window)
+        chrome.layoutSubtreeIfNeeded()
+        func frame(_ action: HearingShortcutAction) throws -> NSRect {
+            let button = try XCTUnwrap(view(host) { (button: ShortcutRecordingControl) in
+                button.accessibilityLabel() == action.title + "快捷键"
+            })
+            let center = NSPoint(x: button.bounds.midX, y: button.bounds.midY)
+            let hit = try XCTUnwrap(chrome.hitTest(chrome.convert(center, from: button), primaryClick: true))
+            XCTAssertTrue(hit === button || hit.isDescendant(of: button))
+            return button.convert(button.bounds, to: chrome)
+        }
+        let toggle = try frame(.toggle), hold = try frame(.hold)
+        XCTAssertEqual(toggle.minX, hold.minX, accuracy: 1)
+        XCTAssertEqual(toggle.width, hold.width, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(toggle.width, 90)
+        XCTAssertGreaterThan(toggle.midY, hold.midY)
+        func switchFrames(in view: NSView) -> [NSRect] {
+            if view is NSSwitch { return [view.convert(view.bounds, to: chrome)] }
+            return view.subviews.flatMap { switchFrames(in: $0) }
+        }
+        let switches = switchFrames(in: host)
+        XCTAssertEqual(switches.count, 3)
+        let deviceSwitch = try XCTUnwrap(switches.max { $0.midY < $1.midY })
+        for frame in switches {
+            XCTAssertEqual(frame.size, deviceSwitch.size)
+            XCTAssertEqual(frame.maxX, chrome.bounds.maxX - 20, accuracy: 2)
+            XCTAssertEqual(frame.minX - toggle.maxX, 6, accuracy: 2)
+        }
+        await model.shutdown().value
+    }
+
     func testDropdownAnchoringAndClosingCancelsShortcutRecording() async throws {
         let app = NSApplication.shared
         let screen = try XCTUnwrap(NSScreen.screens.last)
@@ -212,7 +303,7 @@ extension HearingIntegrationTests {
         let moved = anchor.offsetBy(dx: 40, dy: 0)
         controller.follow(moved, on: screen)
         XCTAssertEqual(panel.frame.maxX, moved.maxX, accuracy: 1)
-        shortcuts.beginRecording()
+        shortcuts.beginRecording(.toggle)
         controller.close()
         XCTAssertFalse(shortcuts.isRecording)
         XCTAssertFalse(controller.isVisible)

@@ -102,7 +102,7 @@ struct SoundFrame {
 
 // All ages use 10 ms frames. Classify the sound before applying an optional
 // veto: a timing hint can remove an opening/extension, never create one.
-class ActivityGate {
+class ActivityDetector {
     int64_t frame_ = 0, lastPossible_ = -1000, lastValid_ = -1000, lastImpact_ = -1000, repeatUntil_ = -1000;
     int64_t priorToneEnd_ = -1000, lastSpeech_ = -1000;
     int toneFrames_ = 0, steadyToneFrames_ = 0, sustained_ = 0;
@@ -114,6 +114,7 @@ class ActivityGate {
         return a > 0 && b > 0 && std::abs(a-b) <= std::max(100.f, .055f*b);
     }
 public:
+    bool confirmed() const noexcept { return lastValid_ == frame_; }
     bool advance(const SoundFrame& f, float threshold, float holdSeconds, bool inputNear) noexcept {
         ++frame_;
         // The FFT prominence and RNNoise score both have a tail. Require
@@ -173,6 +174,38 @@ public:
     }
 };
 
+// The ordinary detector alone earns a reopening window. Its history never
+// includes relaxed evidence. Both detectors share the already analyzed frame.
+class ActivityGate {
+    static constexpr int windowFrames = 200; // 2 seconds at 10 ms/frame
+    ActivityDetector ordinary_, followup_;
+    int remaining_ = 0;
+    bool earned_ = false, following_ = false;
+public:
+    bool advance(const SoundFrame& frame, float threshold, float hold, bool inputNear) noexcept {
+        const bool open = ordinary_.advance(frame,threshold,hold,inputNear);
+        if (ordinary_.confirmed()) {
+            earned_ = true;
+            remaining_ = 0;
+            following_ = false;
+        } else if (earned_ && !open) {
+            earned_ = false;
+            remaining_ = windowFrames;
+            followup_ = ordinary_;
+            return false;
+        }
+        if (remaining_ > 0 || following_) {
+            const float margin = following_ ? 0.f : 3.f * remaining_ / windowFrames;
+            if (remaining_ > 0) --remaining_;
+            const bool active = followup_.advance(frame,std::max(3.f,threshold-margin),hold,inputNear);
+            // A preview alone cannot reopen. A confirmed follow-up continues
+            // at the ordinary threshold while the original deadline keeps aging.
+            following_ = following_ ? active : followup_.confirmed();
+        }
+        return open || following_;
+    }
+};
+
 // Native-rate samples go directly to playback. Only the classifier averages /
 // interpolates to the 480 samples expected by RNNoise v0.1.1.
 class SoundActivity {
@@ -182,7 +215,7 @@ class SoundActivity {
     double rate_ = 48000, phase_ = 0, area_ = 0, wetEnergy_ = 0;
     float previous_ = 0, prominence_ = 0;
     unsigned nativeSamples_ = 0;
-    bool passing_ = false;
+    bool passing_ = false, detecting_ = false;
     FrameSpectrum spectrum_;
     ActivityGate decision_;
     Gate gate_;
@@ -217,7 +250,7 @@ class SoundActivity {
 public:
     bool prepare(double rate) {
         rate_ = rate; phase_ = area_ = wetEnergy_ = 0;
-        nativeSamples_ = 0; count_ = 0; previous_ = prominence_ = 0; passing_ = false;
+        nativeSamples_ = 0; count_ = 0; previous_ = prominence_ = 0; passing_ = detecting_ = false;
         decision_ = {}; gate_.prepare(rate);
         model_.reset(rnnoise_create(nullptr));
         if (!model_ || !spectrum_.prepare(rate)) return false;
@@ -232,21 +265,26 @@ public:
     void stop() { model_.reset(); }
     float envelope() const noexcept { return gate_.envelope(); }
     float process(float raw, float wet, float score, bool ready, float threshold,
-                  float gain, float hold, InputTimes* inputs, uint64_t time) noexcept {
-        const float y = gate_.process(wet,passing_ && ready);
+                  float gain, float hold, InputTimes* inputs, uint64_t time,
+                  bool automatic = true, bool manual = false) noexcept {
+        const bool detect = automatic && ready;
+        if (!detect && detecting_) { decision_ = {}; passing_ = false; }
+        detecting_ = detect;
+        const float y = gate_.process(wet,manual || (detect && passing_));
         wetEnergy_ += double(wet)*wet;
         ++nativeSamples_; prominence_ = std::max(prominence_,score);
         resample(std::clamp(raw,-1.f,1.f), [&] {
-            double energy = 0; float peak = 0;
-            for (float value: frame_) { energy += double(value)*value; peak = std::max(peak,std::abs(value)); }
-            const float rms = float(std::sqrt(energy/frame_.size()));
-            const float level = 20*std::log10(std::max(1e-6f,rms/32768));
-            const float crest = 20*std::log10(std::max(1.f, peak/std::max(.01f,rms)));
-            const float p = rnnoise_process_frame(model_.get(),discard_.data(),frame_.data());
-            const auto spectrum = spectrum_.analyze(frame_);
-            if (ready) passing_ = decision_.advance({p,prominence_,level,crest,spectrum.toneHz,spectrum.contrastDB,spectrum.broadband},threshold,hold,
-                                                     inputs && inputs->near(time));
-            else passing_ = false;
+            if (automatic) {
+                double energy = 0; float peak = 0;
+                for (float value: frame_) { energy += double(value)*value; peak = std::max(peak,std::abs(value)); }
+                const float rms = float(std::sqrt(energy/frame_.size()));
+                const float level = 20*std::log10(std::max(1e-6f,rms/32768));
+                const float crest = 20*std::log10(std::max(1.f, peak/std::max(.01f,rms)));
+                const float p = rnnoise_process_frame(model_.get(),discard_.data(),frame_.data());
+                const auto spectrum = spectrum_.analyze(frame_);
+                if (detect) passing_ = decision_.advance({p,prominence_,level,crest,spectrum.toneHz,spectrum.contrastDB,spectrum.broadband},threshold,hold,
+                                                         inputs && inputs->near(time));
+            }
             gate_.updateGain(gain,10*std::log10(std::max(1e-12,wetEnergy_/nativeSamples_)));
             wetEnergy_ = 0; nativeSamples_ = 0; prominence_ = 0;
         });

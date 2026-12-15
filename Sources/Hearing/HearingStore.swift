@@ -5,6 +5,17 @@ struct HearingSettings: Codable, Equatable {
     var enabled = false
     var audio = HearingPreferences()
     var shortcut: ShortcutBinding?
+    var holdShortcut: ShortcutBinding?
+
+    subscript(action: HearingShortcutAction) -> ShortcutBinding? {
+        get { action == .toggle ? shortcut : holdShortcut }
+        set {
+            switch action {
+            case .toggle: shortcut = newValue
+            case .hold: holdShortcut = newValue
+            }
+        }
+    }
 }
 
 @MainActor
@@ -19,7 +30,8 @@ final class HearingStore {
     func load() throws {
         do {
             var saved = try JSONDecoder().decode(HearingSettings.self, from: Data(contentsOf: url))
-            guard saved.version == 1, saved.shortcut?.hearingValidationError == nil else {
+            guard saved.version == 1, HearingShortcutAction.allCases.allSatisfy({ saved[$0]?.hearingValidationError == nil }),
+                  saved.holdShortcut == nil || saved.holdShortcut != saved.shortcut else {
                 throw CocoaError(.coderReadCorrupt)
             }
             saved.audio.normalize()

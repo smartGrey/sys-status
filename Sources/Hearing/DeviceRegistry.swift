@@ -17,7 +17,7 @@ final class DeviceRegistry {
     private(set) var catalog = DeviceCatalog()
     var onChange: ((DeviceCatalog) -> Void)?
     var emergencyMute: (@Sendable () -> Void)?
-    var onInvalidation: (() -> Void)?
+    var onInvalidation: ((_ routeMayHaveDisconnected: Bool) -> Void)?
 
     func start() {
         guard !active else { return }
@@ -70,7 +70,11 @@ final class DeviceRegistry {
                     self.removeObservations()
                     self.observeSystem()
                 }
-                self.onInvalidation?()
+                let activeDevice = object == self.catalog.defaultOutputID || object == self.catalog.input?.id
+                let disconnected = selector == kAudioHardwarePropertyDefaultOutputDevice ||
+                    selector == kAudioHardwarePropertyServiceRestarted ||
+                    (activeDevice && [kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyJackIsConnected].contains(selector))
+                self.onInvalidation?(disconnected)
                 self.refreshTask?.cancel()
                 self.refreshTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .milliseconds(100))

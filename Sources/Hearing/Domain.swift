@@ -116,9 +116,9 @@ enum RouteDecision: Equatable, Sendable {
 
 enum RoutePolicy {
     static func decide(_ preferences: HearingPreferences, catalog: DeviceCatalog,
-                       authorized: Bool, sleeping: Bool, calibrating: Bool) -> RouteDecision {
+                       authorized: Bool, sleeping: Bool, calibrating: Bool, manual: Bool = false) -> RouteDecision {
         if sleeping { return .stopped(.sleeping) }
-        if !preferences.enabled && !calibrating { return .stopped(.disabled) }
+        if !preferences.enabled && !manual && !calibrating { return .stopped(.disabled) }
         guard authorized else { return .stopped(.permission) }
         guard let input = catalog.input else { return .stopped(.noMicrophone) }
         if calibrating { return .run(EngineRoute(input: input, output: nil)) }
