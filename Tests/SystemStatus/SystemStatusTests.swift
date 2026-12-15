@@ -38,7 +38,7 @@ final class SystemStatusTests: XCTestCase {
         restored.restore()
         XCTAssertEqual(restored.settings, controller.settings)
         XCTAssertEqual(restored.settings.metrics, [.metric(.cpu), .metric(.memory), .metric(.disk)])
-        XCTAssertEqual(restored.settings.modules, [.temperature,.battery,.compute,.memory,.disk,.audio])
+        XCTAssertEqual(restored.settings.modules, [.temperature,.battery,.compute,.memory,.disk,.media,.audio])
         XCTAssertEqual(restored.menuItem.state, .on)
     }
 
@@ -122,8 +122,8 @@ final class SystemStatusTests: XCTestCase {
                 let controller = SystemStatusController(url: url)
                 controller.restore()
                 let hasCompute = order == modern
-                let expected: [ResourceModule] = hasCompute ? [.memory,.disk,.battery,.temperature,.compute]
-                                                           : [.memory,.compute,.disk,.battery,.temperature]
+                let expected: [ResourceModule] = hasCompute ? [.memory,.disk,.battery,.temperature,.compute,.media]
+                                                           : [.memory,.compute,.media,.disk,.battery,.temperature]
                 let settings = controller.settings
                 XCTAssertEqual(settings.modules, expected + [.audio])
                 XCTAssertTrue(settings.hidden.contains(.disk))
@@ -266,8 +266,8 @@ final class SystemStatusTests: XCTestCase {
         XCTAssertEqual(controller.settings.width, 658)
         XCTAssertEqual(SystemPanelLayout.columns(for: 580), 1)
         XCTAssertEqual(controller.settings.height, SystemPanelLayout.heightToFit(width: 658))
-        XCTAssertEqual(controller.settings.height, 40 + 3 * 110 + 2 * 10 + 8)
-        XCTAssertEqual(SystemPanelLayout.heightToFit(width: 657), 40 + 6 * 110 + 5 * 10 + 8)
+        XCTAssertEqual(controller.settings.height, 40 + 4 * 110 + 3 * 10 + 8)
+        XCTAssertEqual(SystemPanelLayout.heightToFit(width: 657), 40 + 7 * 110 + 6 * 10 + 8)
     }
 
     func testResetFitsCardsAfterEditingAndReopening() throws {

@@ -14,6 +14,8 @@ actor SystemResourceReader {
     private var lastRead: [String: TimeInterval] = [:]
     private lazy var coreKinds = Self.readCoreKinds()
     private var ane: ANEActivityReader?
+    private var media: MediaActivityReader?
+    private lazy var mediaCounts = MediaEngine.deviceCounts()
     private var gpu: io_service_t = 0
     private let thermal = ThermalReader()
     private var health: Int?
@@ -89,6 +91,20 @@ actor SystemResourceReader {
             reading.neuralCores = nil
             reading.neuralActivity = nil
             reading.cores = []
+        }
+        if demand.media {
+            let starting = old?.media != true
+            if starting {
+                media = MediaActivityReader.open(channels: MediaEngine.channels)
+                reading.media = MediaReading(counts: mediaCounts)
+            }
+            if due("media", every: 0.85, force: starting) {
+                let bytes = media?.sampleByteDeltas()
+                reading.media.append(bytes, at: ProcessInfo.processInfo.systemUptime)
+            }
+        } else if old?.media == true {
+            media = nil
+            reading.media = MediaReading()
         }
         if !demand.metrics.contains(.memory) { reading.memory = nil }
         if !demand.metrics.contains(.disk) { reading.disk = nil }

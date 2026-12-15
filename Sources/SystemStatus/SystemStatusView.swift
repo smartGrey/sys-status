@@ -15,8 +15,8 @@ enum SystemPanelLayout {
 
     static func columns(for width: CGFloat) -> Int { width >= defaultWidth ? 2 : 1 }
 
-    static func heightToFit(width: CGFloat) -> CGFloat {
-        let grid = BoardGeometry(counts: [ResourceModule.allCases.count], width: width - 2 * sideInset,
+    static func heightToFit(width: CGFloat, count: Int = ResourceModule.allCases.count) -> CGFloat {
+        let grid = BoardGeometry(counts: [count], width: width - 2 * sideInset,
                                  columns: columns(for: width), cellHeight: cellHeight, gap: gap, header: 0)
         return PanelChrome.headerHeight + grid.height + bottomInset
     }
@@ -91,7 +91,12 @@ struct SystemStatusView: View {
 
     private func tile(_ module: ResourceModule) -> some View {
         let hasGauge = [.battery, .memory, .disk].contains(module)
-        let spacing: CGFloat = hasGauge ? 9 : module == .audio ? 4 : module == .temperature ? 5 : 10
+        let spacing: CGFloat = switch module {
+        case .battery, .memory, .disk: 9
+        case .audio, .media: 4
+        case .temperature: 5
+        case .compute: 10
+        }
         return VStack(alignment: .leading, spacing: spacing) {
             HStack {
                 Text(module.title).font(.system(size: 13, weight: .semibold))
@@ -109,6 +114,9 @@ struct SystemStatusView: View {
                 if module == .compute && !model.editing {
                     Text(ComputeCard.chip).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
+                if module == .media && !model.editing {
+                    Text(model.reading.media.caption).font(SystemPanelLayout.detailFont).foregroundStyle(.secondary)
+                }
                 if model.editing {
                     Button { model.change {
                         if $0.hidden.contains(module) { $0.hidden.remove(module) } else { $0.hidden.insert(module) }
@@ -123,6 +131,7 @@ struct SystemStatusView: View {
                 switch module {
                 case .battery: battery
                 case .compute: ComputeCard(reading: model.reading)
+                case .media: MediaCard(reading: model.reading.media)
                 case .memory: memory
                 case .disk: disk
                 case .temperature: temperature

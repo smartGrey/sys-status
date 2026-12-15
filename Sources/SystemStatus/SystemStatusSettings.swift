@@ -1,7 +1,7 @@
 import Foundation
 
 enum ResourceModule: String, CaseIterable, Codable, Identifiable {
-    case battery, memory, disk, temperature, compute, audio
+    case battery, memory, disk, temperature, compute, media, audio
     var id: Self { self }
     var title: String {
         switch self {
@@ -10,6 +10,7 @@ enum ResourceModule: String, CaseIterable, Codable, Identifiable {
         case .disk: "硬盘"
         case .temperature: "温度"
         case .compute: "算力"
+        case .media: "媒体引擎"
         case .audio: "音频设备"
         }
     }
@@ -121,6 +122,18 @@ struct SystemStatusSettings: Codable, Equatable {
         }
         modules = try cards(order, for: .modules)
         hidden = Set(try cards(hiddenIDs, for: .hidden))
+        if !modules.contains(.media) {
+            if modules == [.battery, .memory, .disk, .compute, .temperature, .audio] {
+                modules = ResourceModule.allCases
+            } else if let index = modules.firstIndex(of: .compute) {
+                modules.insert(.media, at: index + 1)
+            }
+            // Only grow a window that fit its previous visible grid exactly.
+            let count = ResourceModule.allCases.filter { !hidden.contains($0) }.count
+            if count > 1, height == SystemPanelLayout.heightToFit(width: width, count: count - 1) {
+                height = SystemPanelLayout.heightToFit(width: width, count: count)
+            }
+        }
     }
 
     mutating func normalize() {
@@ -258,6 +271,7 @@ struct SystemReading: Equatable, Sendable {
     var gpuUsage: Double?
     var neuralCores: Int?
     var neuralActivity: Double?
+    var media = MediaReading()
     var memory: MemoryReading?
     var disk: DiskReading?
     var fans: [Int?] = []
@@ -283,6 +297,7 @@ struct ResourceDemand: Equatable, Sendable {
     var thermalPanel: Bool
     var audioPanel: Bool
     var cores: Bool
+    var media: Bool
     init(_ settings: SystemStatusSettings, panelVisible: Bool, details: Bool) {
         metrics = settings.enabled ? Set(settings.metrics.compactMap {
             if case .metric(let metric) = $0 { return metric }
@@ -292,6 +307,7 @@ struct ResourceDemand: Equatable, Sendable {
         thermalPanel = visible.contains(.temperature)
         audioPanel = visible.contains(.audio)
         cores = visible.contains(.compute)
+        media = visible.contains(.media)
         batteryPanel = visible.contains(.battery)
         batteryInStatusBar = settings.enabled && settings.metrics.contains(.battery)
         needsBattery = batteryPanel || batteryInStatusBar
@@ -302,7 +318,7 @@ struct ResourceDemand: Equatable, Sendable {
         if visible.contains(.temperature) { metrics.formUnion([.cpuTemperature, .gpuTemperature, .batteryTemperature]) }
     }
     func interval(charging: Bool) -> TimeInterval? {
-        if metrics.contains(.cpu) { return 1 }
+        if media || metrics.contains(.cpu) { return 1 }
         if metrics.contains(.memory) || metrics.contains(where: \.isTemperature) || batteryPanel || (needsBattery && charging) { return 3 }
         return metrics.contains(.disk) ? 30 : nil
     }
