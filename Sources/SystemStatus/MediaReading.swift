@@ -84,7 +84,7 @@ struct MediaReading: Equatable, Sendable {
 
     var caption: String {
         guard samples.count > 1 else { return "采样中…" }
-        return samples.last?.rates.isEmpty == false ? "读写合计 · 近 30 秒" : "读写速率不可用"
+        return samples.last?.rates.isEmpty == false ? "近 30 秒" : "读写速率不可用"
     }
     var peak: Double {
         // Keep tiny background transfers from filling the graphs at idle.
