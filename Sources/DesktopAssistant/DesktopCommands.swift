@@ -74,7 +74,7 @@ extension DesktopAssistantController {
     }
 
     func validated(_ item: DesktopItem) -> DesktopFile? {
-        guard settings.enabled, let rootIdentity, let stamp = item.stamp,
+        guard settings.enabled, let rootIdentity, let stamp = item.stamp, !DesktopIndex.isFinderRecord(item.name),
             item.url.deletingLastPathComponent().standardizedFileURL.path == root.standardizedFileURL.path,
             (try? DesktopStamp(root)) == rootIdentity
         else { return nil }
@@ -247,6 +247,7 @@ extension DesktopAssistantController {
                         let name = rename ?? file.url.lastPathComponent
                         try DesktopFileOperations.validate(name)
                         let url = target.url.appendingPathComponent(name)
+                        try engine.checkFinderRecord(url)
                         let final: (String, DesktopFile?)
                         if let existing = try DesktopFile.existing(url) {
                             guard let choice = try conflict(file, existing: existing, copy: copy) else {

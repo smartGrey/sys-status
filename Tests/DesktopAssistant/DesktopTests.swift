@@ -2,6 +2,16 @@ import AppKit
 import XCTest
 @testable import StatusBarCore
 
+extension XCTestCase {
+    @MainActor
+    func makeTestDesktop(url: URL, root: URL, file: StaticString = #filePath, line: UInt = #line,
+                     report: (@MainActor (Error) -> Void)? = nil) -> DesktopAssistantController {
+        DesktopAssistantController(url: url, root: root, presentDesktop: false, report: report ?? { error in
+            XCTFail(error.localizedDescription, file: file, line: line)
+        })
+    }
+}
+
 final class DesktopTests: XCTestCase {
     private func directory(_ name: String, in base: URL) throws -> URL {
         let url = base.appending(path: name, directoryHint: .isDirectory)
@@ -51,7 +61,7 @@ final class DesktopTests: XCTestCase {
     @MainActor
     func testOptInWatchingSleepWakeAndStatusPanel() async throws {
         let base = try temporaryDirectory(), root = try directory("Desktop", in: base)
-        let owner = DesktopAssistantController(url: base.appending(path: "settings.json"), root: root, presentDesktop: false)
+        let owner = makeTestDesktop(url: base.appending(path: "settings.json"), root: root)
         owner.restore()
         owner.setAwake(true)
         XCTAssertNil(owner.rootIdentity)
@@ -127,7 +137,7 @@ final class DesktopTests: XCTestCase {
     @MainActor
     func testRealImportVirtualGroupingAndUndoUseOnlyTestDirectory() async throws {
         let base = try temporaryDirectory(), root = try directory("Desktop", in: base)
-        let owner = DesktopAssistantController(url: base.appending(path: "settings.json"), root: root, presentDesktop: false)
+        let owner = makeTestDesktop(url: base.appending(path: "settings.json"), root: root)
         let external = try DesktopFile(write("new.txt", in: base))
         let folder = try directory("素材", in: root)
         owner.setEnabled(true)
@@ -167,7 +177,7 @@ final class DesktopTests: XCTestCase {
     func testOffscreenDesktopLevelAndVisibleArrivals() throws {
         guard let screen = DesktopWindow.builtIn else { throw XCTSkip("没有可用的独立内置屏幕") }
         let base = try temporaryDirectory(), root = try directory("Desktop", in: base)
-        let owner = DesktopAssistantController(url: base.appending(path: "settings.json"), root: root, presentDesktop: false)
+        let owner = makeTestDesktop(url: base.appending(path: "settings.json"), root: root)
         owner.setEnabled(true)
         defer { owner.setEnabled(false) }
         _ = try write("older.txt", in: root)
@@ -213,6 +223,26 @@ final class DesktopTests: XCTestCase {
         state.place(disk,in:2,before:nil)
         XCTAssertEqual(state.columns[2],[disk])
         XCTAssertTrue(state.valid)
+    }
+
+    @MainActor
+    func testInvalidDesktopEditIsReportedWithoutChangingStateOrFiles() throws {
+        let base = try temporaryDirectory()
+        var errors: [String] = []
+        let owner = makeTestDesktop(url: base.appending(path: "settings"), root: try directory("Desktop", in: base)) {
+            errors.append($0.localizedDescription)
+        }
+        owner.setEnabled(true)
+        XCTAssertTrue(owner.changeStyle { $0.zoom = 90 })
+        let saved = owner.settings
+        let current = try Data(contentsOf: owner.store.url)
+        let backup = try Data(contentsOf: owner.store.backup)
+        owner.change { $0.edit(DesktopGroup.inbox) { $0.name = "整理中" } }
+        XCTAssertEqual(errors, ["分组配置无效，本次更改未保存"])
+        XCTAssertEqual(owner.settings, saved)
+        XCTAssertTrue(owner.history.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: owner.store.url), current)
+        XCTAssertEqual(try Data(contentsOf: owner.store.backup), backup)
     }
 
     func testSettingsOffByDefaultAndCorruptionDoesNotOverwriteBackup() throws {
@@ -326,7 +356,7 @@ final class DesktopTests: XCTestCase {
         _ = try directory("素材", in: root)
         _ = try write("工作备忘 · 需要保留扩展名的长文件名和版本记录-2026.12.18.txt", in: root)
         _ = try write(".hidden", in: root)
-        let owner = DesktopAssistantController(url: base.appending(path: "model.json"), root: root, presentDesktop: false)
+        let owner = makeTestDesktop(url: base.appending(path: "model.json"), root: root)
         owner.restore()
         owner.setEnabled(true)
         defer { owner.setEnabled(false) }

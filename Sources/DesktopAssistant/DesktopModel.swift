@@ -61,6 +61,10 @@ struct DesktopIndex: Sendable {
     let entries: [DesktopItem]
     let volumes: [DesktopItem]
 
+    static func isFinderRecord(_ name: String) -> Bool {
+        name.caseInsensitiveCompare(".DS_Store") == .orderedSame
+    }
+
     static func read(_ root: URL, mounts: Bool, internalDisks: Bool) throws -> DesktopIndex {
         let fm = FileManager.default
         let identity = try DesktopStamp(root)
@@ -69,7 +73,7 @@ struct DesktopIndex: Sendable {
         let keys: Set<URLResourceKey> = [.isPackageKey, .isHiddenKey, .addedToDirectoryDateKey, .contentModificationDateKey]
         let urls = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(keys))
         var entries: [DesktopItem] = []
-        for url in urls {
+        for url in urls where !isFinderRecord(url.lastPathComponent) {
             do {
                 let stamp = try DesktopStamp(url)
                 let info = try? url.resourceValues(forKeys: keys)

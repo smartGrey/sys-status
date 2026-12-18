@@ -10,6 +10,11 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
     private let hearing: HearingController
     private let networkPanel = NetworkPanel()
     private var panels: [StatusEntry.Region: StatusPanelShell] = [:]
+    private lazy var hover = StatusHover(resolve: { [weak self] point in
+        self?.statusEntry.hoverSample(at: point) ?? .outside
+    }, present: { [weak self] hit in
+        self?.panels[hit.module]?.presentPreview(hit)
+    })
     private var localPointer: Any?
     private var globalPointer: Any?
     private var samplingActive = false
@@ -43,7 +48,8 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
     init(dataDirectory: URL = AppDataFile.directory, defaults: UserDefaults = .standard) {
         localUpdates = LocalUpdateMenu(historyFile: AppDataFile.recentUpdates.url(in: dataDirectory))
         fileTools = FileToolsMenu(favoritesFile: AppDataFile.lineCountFavorites.url(in: dataDirectory))
-        desktop = DesktopAssistantController(url: AppDataFile.desktop.url(in: dataDirectory))
+        desktop = DesktopAssistantController(url: AppDataFile.desktop.url(in: dataDirectory),
+                                             report: DesktopAssistantController.presentError)
         preferences = StatusPreferences(url: AppDataFile.preferences.url(in: dataDirectory))
         systemStatus = SystemStatusController(url: AppDataFile.systemStatus.url(in: dataDirectory), audioDevices: audioDevices)
         probes = ProbeController(store: ProbeConfigurationStore(url: AppDataFile.probes.url(in: dataDirectory), defaults: defaults))
@@ -76,6 +82,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
         menu.autoenablesItems = false
         entry.onMainMenuVisibilityChanged = { [weak self] open in
             guard let self else { return }
+            if open { hover.cancel() }
             panels.values.forEach { $0.setMenuOpen(open) }
             if open {
                 systemSleep.refresh()
@@ -120,7 +127,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
         let quit = menu.addItem(withTitle: "退出", action: #selector(quitApp), keyEquivalent: "q")
         quit.target = self
         entry.installMenu(menu)
-        stopwatch.restore()
+        stopwatch.restore(afterUpdate: UpdateWorkspace.launchedUpdate(in: CommandLine.arguments))
         hearing.restore()
         systemStatus.restore()
         desktop.restore()
@@ -128,7 +135,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
         center.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
         center.addObserver(self, selector: #selector(systemWillPowerOff), name: NSWorkspace.willPowerOffNotification, object: nil)
         center.addObserver(self, selector: #selector(startSampling), name: NSWorkspace.didWakeNotification, object: nil)
-        center.addObserver(self, selector: #selector(resetHoverPosition),
+        center.addObserver(self, selector: #selector(spaceChanged),
                            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         volumeKeys.restore()
         volumeKeys.feedbackStateChanged = { [weak self] in self?.toast.updateAudio() }
@@ -157,7 +164,6 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
         ]
         for (region, content) in contents {
             let shell = StatusPanelShell(item: entry.item, content: content,
-                                         region: { [weak entry] in entry?.region(region, of: $0) ?? .zero },
                                          menuIsOpening: { [weak entry] in entry?.isOpeningMenu == true })
             panels[region] = shell
         }
@@ -181,6 +187,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
         entry.onClosePanel = { [weak self] part in self?.panels[part]?.hide() }
         entry.onTogglePanel = { [weak self] part, anchor, screen in
             for (other, shell) in self?.panels ?? [:] where other != part { shell.dismissPreview() }
+            self?.hover.cancel()
             self?.panels[part]?.click(under: anchor, on: screen)
         }
         desktop.didUpdate = { [weak entry] enabled in entry?.updateDesktop(enabled) }
@@ -256,15 +263,28 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
     }
 
     private func handlePointer(_ event: NSEvent, global: Bool) {
-        guard !desktop.menuTracking.owns(event), !networkPanel.ownsSiteMenuEvent(event), !systemStatus.audioMenuTracking.owns(event) else { return }
+        if !global, event.type == .leftMouseDown, let window = event.window as? DesktopWindow,
+            statusEntry.isOpeningMenu || panels.values.contains(where: { !$0.isPinned && ($0.opened || $0.previewing) })
+        {
+            window.board.dismissingPress = event
+        }
+        if event.type != .mouseMoved { hover.cancel() }
+        guard !desktop.menuTracking.owns(event), !networkPanel.ownsSiteMenuEvent(event), !systemStatus.audioMenuTracking.owns(event) else {
+            hover.cancel()
+            return
+        }
         if global, statusEntry.handlePanelStatusClick(event) { return }
         if statusEntry.handleMenuPointer(event) { return }
         let pointer = NSEvent.mouseLocation
-        for shell in panels.values { shell.handle(event, at: pointer) }
+        let hit = event.type == .mouseMoved ? hover.sample(at: pointer, moved: true) : nil
+        for (module, shell) in panels {
+            shell.handle(event, at: pointer, hovering: hit?.module == module ? hit?.anchor : nil)
+        }
     }
 
     private func stopSampling(rememberPins: Bool = false) {
         samplingActive = false
+        hover.cancel()
         WindowPresentation.shared.stopObservingInteractions()
         statusEntry.dismissMainMenu()
         desktop.setAwake(false)
@@ -294,13 +314,16 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
     @objc private func systemWillPowerOff() { stopwatch.pauseForSystemSleep() }
 
     func applicationDidChangeScreenParameters(_ notification: Notification) {
-        resetHoverPosition()
+        resetHoverPosition(spaceChanged: false)
         toast.screensChanged()
     }
 
-    @objc private func resetHoverPosition() {
+    @objc private func spaceChanged() { resetHoverPosition(spaceChanged: true) }
+
+    private func resetHoverPosition(spaceChanged: Bool) {
+        hover.cancel()
         statusEntry.dismissMainMenu()
-        desktop.screensChanged()
+        desktop.screensChanged(spaceChanged: spaceChanged)
         panels.values.forEach { $0.resetPosition() }
     }
 
@@ -312,6 +335,16 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !isTerminating else { return .terminateLater }
         if desktop.busy { OperationFeedback.menu.show("桌面文件操作尚未完成"); return .terminateCancel }
+        if let update = localUpdates.pending {
+            do {
+                try stopwatch.prepareForUpdate(update.id) {
+                    try update.approval.write(contentsOf: UpdateWorkspace.approval)
+                }
+            } catch {
+                OperationFeedback.menu.show("无法保存秒表或确认升级，已取消更新")
+                return .terminateCancel
+            }
+        }
         isTerminating = true
         OperationFeedback.deliver = nil
         setAudioFeedback(false)

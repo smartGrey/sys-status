@@ -6,15 +6,41 @@ extension DesktopBoard {
         return sections.first { $0.frame.contains(point) }
     }
 
-    var handles: [(Int, CGRect)] {
+    func makeResizeHandles() -> [DesktopResizeHandle] {
         guard !quick, !filtering, let owner = controller, columns.count == owner.organization.columns.count,
             columns.map(\.source) == Array(owner.organization.columns.indices)
         else { return [] }
-        return columns.indices.dropLast().map { i in
+        let frames = Dictionary(uniqueKeysWithValues: sections.map { ($0.group.id, $0.frame) })
+        let box = boardBounds
+        return columns.indices.dropLast().compactMap { i in
             let x = (columns[i].frame.maxX + columns[i + 1].frame.minX) / 2 - horizontal
-            return (i, CGRect(x: x - 4, y: boardBounds.minY, width: 8, height: boardBounds.height))
+            let guide = CGRect(x: x - 4, y: box.minY, width: 8, height: box.height)
+            // Keep the full guide, but only register the heights occupied on either side.
+            let adjacent = (columns[i].ids + columns[i + 1].ids).compactMap { frames[$0] }
+            var regions: [CGRect] = []
+            for frame in adjacent.sorted(by: { $0.minY < $1.minY }) {
+                let visible = frame.intersection(box)
+                guard !visible.isEmpty else { continue }
+                let region = CGRect(x: guide.minX, y: visible.minY, width: guide.width, height: visible.height)
+                if let last = regions.last, last.maxY >= region.minY {
+                    regions[regions.count - 1] = last.union(region)
+                } else {
+                    regions.append(region)
+                }
+            }
+            return regions.isEmpty ? nil : DesktopResizeHandle(index: i, guide: guide, regions: regions)
         }
     }
+
+    func resizeHandle(at point: CGPoint) -> DesktopResizeHandle? {
+        handles.first { $0.contains(point) }
+    }
+
+    var resizeGuide: CGRect? {
+        if let resize { return handles.first { $0.index == resize.index }?.guide }
+        return resizeHandle(at: hover)?.guide
+    }
+
     func plusIndex(_ s: DesktopSection, _ p: CGPoint) -> Int? {
         guard !quick, !filtering, draggingGroup == nil, sourceIDs.isEmpty, s.group.ordinary, let i = s.index(at: p) else {
             return nil
@@ -32,23 +58,30 @@ extension DesktopBoard {
             reload()
         }
     }
+    var endingInteraction: Bool {
+        editing != nil || search.currentEditor() != nil || popover?.isShown == true
+            || controller?.preview?.isVisible == true || controller?.hoverPreview.presentedID != nil
+            || controller?.menuTracking.isActive == true
+    }
+
     private func isWallpaperClick(_ event: NSEvent, at p: CGPoint) -> Bool {
         // The layout viewport excludes the entire Dock strip. macOS still delivers
         // clicks on the wallpaper beyond either end of the Dock to the full board.
-        !quick && bounds.contains(p) && event.clickCount == 1
+        !quick && bounds.contains(p)
             && event.modifierFlags.intersection([.control, .command, .option, .shift, .function]).isEmpty
-            && section(at: p) == nil && !handles.contains(where: { $0.1.contains(p) })
+            && section(at: p) == nil && resizeHandle(at: p) == nil
     }
 
     func pointerDown(_ event: NSEvent) {
-        wallpaperClick = false
+        wallpaper.press = nil
         guard let owner = controller else { return }
         if event.modifierFlags.contains(.control) {
             contextMenu(event)
             return
         }
         if quick { owner.keepPanelOpen?() }
-        let endingEdit = editing != nil || search.currentEditor() != nil
+        let dismissing = dismissingPress === event || endingInteraction
+        dismissingPress = nil
         window?.makeKey()
         guard window?.makeFirstResponder(self) != false, editing == nil else { return }
         let p = convert(event.locationInWindow, from: nil)
@@ -56,12 +89,22 @@ extension DesktopBoard {
             focusSearch()
             return
         }
-        wallpaperClick = !endingEdit && isWallpaperClick(event, at: p)
+        if isWallpaperClick(event, at: p) {
+            if dismissing {
+                popover?.close()
+                if owner.preview?.isVisible == true { owner.preview?.closePreview() }
+                wallpaper.press = .unknown
+            } else if let screen = window?.screen {
+                wallpaper.press = wallpaper.read(screen)
+            } else {
+                wallpaper.press = .unknown
+            }
+        }
         if !quick && owner.groupsHidden {
-            if wallpaperClick { down = p }
+            if wallpaper.press != nil { down = p }
             return
         }
-        if let (i, _) = handles.first(where: { $0.1.contains(p) }) {
+        if let i = resizeHandle(at: p)?.index {
             var w = columns.map(\.frame.width)
             if event.clickCount == 2 {
                 let half = (w[i] + w[i + 1]) / 2
@@ -146,10 +189,15 @@ extension DesktopBoard {
         }
         down = p
         let flags = event.modifierFlags
-        initialSelection = flags.contains(.command) || flags.contains(.shift) ? selection : []
         defer { needsDisplay = true }
         guard let section, let index = section.index(at: p) else {
-            if downGroup == nil { selection = initialSelection }
+            if downGroup == nil {
+                let additive = !flags.intersection([.command, .shift]).isEmpty
+                marqueeSession = DesktopMarquee(board: self, additive: additive)
+                // A plain wallpaper press might move windows. Keep the selection
+                // until mouse-up or until a drag starts a real marquee.
+                if !additive && wallpaper.press == nil { selection.removeAll() }
+            }
             return
         }
         let item = section.entries[index]
@@ -180,6 +228,7 @@ extension DesktopBoard {
             owner.flush()
         }
         if let resize {
+            hover = p
             self.resize = nil
             if resize.widths != resize.preview { owner.change { $0.weights = resize.preview } }
             reload()
@@ -203,17 +252,29 @@ extension DesktopBoard {
             }
         } else if let downItem, event.modifierFlags.intersection([.shift, .command]).isEmpty {
             selection = [downItem]
-        } else if wallpaperClick, marquee == nil, downGroup == nil, downItem == nil,
-            hypot(p.x - down.x, p.y - down.y) < 4, isWallpaperClick(event, at: p),
-            event.timestamp - lastWallpaperToggle >= 0.35 {
-            lastWallpaperToggle = event.timestamp
-            toggleSystemDesktop()
+        } else if marquee != nil {
+            dragPoint = p
+            refreshMarquee()
+        } else if wallpaper.press != nil, let screen = window?.screen,
+            hypot(p.x - down.x, p.y - down.y) < 4, isWallpaperClick(event, at: p) {
+            switch wallpaper.finish(on: screen, at: event.timestamp, single: event.clickCount == 1) {
+            case .ignore: break
+            case .deselect: clearSelection()
+            case .toggle: toggleSystemDesktop()
+            }
+        } else if marqueeSession != nil, selection.isEmpty {
+            clearSelection()
         }
+    }
+    private func clearSelection() {
+        selection.removeAll()
+        anchor = nil
+        selectionGroup = nil
     }
     func resetPointer() {
         let changed = groupPreview != nil || resize != nil || draggingGroup != nil
         down = nil
-        wallpaperClick = false
+        wallpaper.press = nil
         downGroup = nil
         downItem = nil
         resize = nil
@@ -221,7 +282,8 @@ extension DesktopBoard {
         groupPreview = nil
         liftFrame = nil
         marquee = nil
-        initialSelection.removeAll()
+        marqueeSession = nil
+        if !quick { controller?.finishMarquee() }
         clearDrop()
         if changed { reload() }
         needsDisplay = true
@@ -281,23 +343,16 @@ extension DesktopBoard {
             reload()
             return
         }
-        guard hypot(p.x - down.x, p.y - down.y) >= 4 else { return }
-        wallpaperClick = false
+        guard marquee != nil || hypot(p.x - down.x, p.y - down.y) >= 4 else { return }
+        wallpaper.press = nil
         if !quick && controller?.groupsHidden == true { return }
         if downGroup != nil {
             dragGroup(to: p)
         } else if let downItem {
             if selection.contains(downItem) { beginFiles(event, point: p) }
-        } else {
-            let rect = NSRect(x: min(down.x, p.x), y: min(down.y, p.y), width: abs(p.x - down.x), height: abs(p.y - down.y))
-            marquee = rect.intersection(boardBounds)
-            selection = initialSelection
-            for section in sections where section.body.intersects(rect) && section.group.id != DesktopGroup.disks {
-                for i in section.visible(in: boardBounds) where section.rect(i).intersection(section.body).intersects(rect) {
-                    selection.insert(section.entries[i].id)
-                }
-            }
-            needsDisplay = true
+        } else if marqueeSession != nil {
+            dragPoint = p
+            refreshMarquee(delta: event.deltaY)
         }
     }
 
@@ -356,11 +411,12 @@ extension DesktopBoard {
             }
         } else if event.keyCode == 53 {
             if down != nil {
+                if let marqueeSession { selection = marqueeSession.previous }
                 resetPointer()
             } else if !search.stringValue.isEmpty {
                 finishSearch()
             } else if !selection.isEmpty {
-                selection.removeAll()
+                clearSelection()
             } else if !quick && owner.filtering != nil {
                 owner.filtering = nil
                 owner.redraw()

@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import QuickLookUI
 
 enum DesktopDisplay {
@@ -64,9 +65,21 @@ final class DesktopWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
+    override func orderOut(_ sender: Any?) {
+        board.wallpaper.reset()
+        if board.marqueeSession != nil { board.resetPointer() }
+        BackgroundCursor.end(in: self)
+        super.orderOut(sender)
+    }
+
     override func sendEvent(_ event: NSEvent) {
+        // These may be gone by the time the board becomes first responder.
+        if event.type == .leftMouseDown, board.endingInteraction {
+            board.dismissingPress = event
+        }
         if board.controller?.hoverPreview.consume(event) == true { return }
         if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type), NSApp.modalWindow == nil {
+            BackgroundCursor.end(in: self)
             focusDisplay()
             if !isMainWindow { makeMain() }
             if !isKeyWindow { makeKey() }
@@ -104,6 +117,7 @@ final class DesktopWindow: NSWindow {
     }
 
     private(set) var displayID = ""
+    private var displayFrame = CGRect.zero
     private var usable = CGRect.zero
     private var scale: CGFloat = 0
     private var backing: CGFloat = 0
@@ -137,13 +151,20 @@ final class DesktopWindow: NSWindow {
         configure(screen)
     }
 
+    func sameDisplayGeometry(_ screen: NSScreen) -> Bool {
+        displayID == DesktopDisplay.id(screen) && displayFrame == screen.frame && frame == screen.frame
+            && backing == screen.backingScaleFactor
+    }
+
     func configure(_ screen: NSScreen) {
         let key = DesktopDisplay.id(screen)
         let visible = screen.visibleFrame
         let moved = displayID != key
         let resized = frame.size != screen.frame.size || backing != screen.backingScaleFactor
-        guard moved || resized || usable != visible || frame != screen.frame else { return }
+        guard !sameDisplayGeometry(screen) || usable != visible else { return }
+        DesktopAssistantController.log.notice("Desktop window repositioned, screenChanged=\(moved), resized=\(resized)")
         if moved || resized { board.cancelTransient() }
+        displayFrame = screen.frame
         displayID = key
         backing = screen.backingScaleFactor
         usable = visible
@@ -156,6 +177,7 @@ final class DesktopWindow: NSWindow {
     func updateScale(force: Bool = false) {
         let zoom = CGFloat(board.controller?.settings.style.zoom ?? 100) / 100
         guard force || zoom != scale else { return }
+        if zoom != scale, board.marqueeSession != nil { board.resetPointer() }
         scale = zoom
         board.setBoundsSize(NSSize(width: frame.width / zoom, height: frame.height / zoom))
         board.area = NSRect(
@@ -304,6 +326,7 @@ extension DesktopAssistantController {
             },
             close: { [weak self] in
                 self?.hoverPreview.cancel()
+                self?.quickBoard?.cancelTransient()
                 self?.quick?.orderOut(nil)
                 self?.quick = nil
                 self?.quickBoard = nil
@@ -354,6 +377,7 @@ private final class DesktopModeControl: NSSegmentedControl {
 private final class DesktopQuickPanel: StatusPanelWindow, NSWindowDelegate {
     override func sendEvent(_ event: NSEvent) {
         if owner?.hoverPreview.consume(event) == true { return }
+        if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) { BackgroundCursor.end(in: self) }
         super.sendEvent(event)
     }
     weak var owner: DesktopAssistantController?

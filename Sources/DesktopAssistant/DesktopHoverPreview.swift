@@ -4,7 +4,7 @@ extension DesktopBoard {
     func hoverItem(at point: CGPoint) -> (DesktopSection, DesktopItem)? {
         guard !interacting, !inLiveResize, !isHiddenOrHasHiddenAncestor,
             controller?.menuTracking.isActive == false, controller?.preview?.isVisible != true,
-            popover?.isShown != true, !handles.contains(where: { $0.1.contains(point) }),
+            popover?.isShown != true, resizeHandle(at: point) == nil,
             let section = section(at: point), !section.group.collapsed, let i = section.index(at: point)
         else { return nil }
         if let edge = plusIndex(section, point), section.plus(edge)?.contains(point) == true { return nil }

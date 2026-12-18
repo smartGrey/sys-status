@@ -48,8 +48,18 @@ struct DesktopResize {
     var preview: [CGFloat]
 }
 
+struct DesktopResizeHandle {
+    let index: Int
+    let guide: CGRect
+    let regions: [CGRect]
+
+    func contains(_ point: CGPoint) -> Bool {
+        guide.contains(point) && regions.contains { $0.contains(point) }
+    }
+}
+
 @MainActor
-final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSViewToolTipOwner {
+final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSViewToolTipOwner, BackgroundCursorSource {
     weak var controller: DesktopAssistantController?
     weak var revealButton: NSSegmentedControl?
     let quick: Bool
@@ -64,6 +74,7 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
     private var searchPrompt = DesktopBoard.searchHint
     var sections: [DesktopSection] = []
     var columns: [DesktopColumn] = []
+    private(set) var handles: [DesktopResizeHandle] = []
     var selection: Set<String> = []
     var anchor: String?
     var scrollStates: [String: DesktopScrollState] = [:]
@@ -73,13 +84,13 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
     var panelOffset: CGFloat = 0
     var hover = NSPoint(x: -1, y: -1)
     var down: NSPoint?
-    var wallpaperClick = false
-    var lastWallpaperToggle = -TimeInterval.infinity
+    var wallpaper = DesktopWallpaperClick()
     var toggleSystemDesktop: @MainActor () -> Void = DesktopWindow.toggleSystemDesktop
+    weak var dismissingPress: NSEvent?
     var downItem: String?
     var downGroup: String?
     var marquee: NSRect?
-    var initialSelection = Set<String>()
+    var marqueeSession: DesktopMarquee?
     var sourceIDs: [String] = []
     var incoming: (sequence: Int, files: [DesktopFile])?
     var localDrop = false
@@ -315,7 +326,6 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
                 heights[g.id] = DesktopLayout.header + h + 9
             }
         }
-        removeAllToolTips()
         for s in sections
         where !s.group.collapsed && groups[s.group.id]?.collapsed == true
             && (selectionGroup == s.group.id || selectionGroup == nil)
@@ -355,18 +365,6 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
                     if !filtering && scrollStates[id] == nil { scrollTo(section, value: section.offset) }
                 }
                 sections.append(section)
-                for i in section.visible(in: box) {
-                    let visible = section.rect(i).intersection(section.body).intersection(box)
-                    if !owner.settings.hover.enabled && !visible.isEmpty { addToolTip(visible, owner: self, userData: nil) }
-                    if !filtering && group.ordinary
-                        && (quick ? window?.isVisible == true : owner.desktopVisible)
-                        && draggingGroup == nil && visible.height >= DesktopLayout.row - 1
-                        && visible.width >= section.body.width - 1,
-                        owner.unseen.remove(section.entries[i].id) != nil
-                    {
-                        (quick ? owner.surface?.board : owner.quickBoard)?.needsDisplay = true
-                    }
-                }
             }
         }
         selection.formIntersection(sections.flatMap { accessible($0) }.map(\.id))
@@ -391,13 +389,36 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
             sections.removeAll()
             columns.removeAll()
             selection.removeAll()
-            removeAllToolTips()
         }
+        updateVisibleRows()
+        if marquee != nil { refreshMarquee() }
+        handles = makeResizeHandles()
         syncGlass()
         owner.hoverPreview.revalidate(self)
         resumeFollowing()
         window?.invalidateCursorRects(for: self)
+        BackgroundCursor.refresh(self)
         needsDisplay = true
+    }
+
+    func updateVisibleRows() {
+        guard let owner = controller else { return }
+        removeAllToolTips()
+        let box = boardBounds
+        for section in sections {
+            for i in section.visible(in: box) {
+                let visible = section.rect(i).intersection(section.body).intersection(box)
+                if !owner.settings.hover.enabled && !visible.isEmpty { addToolTip(visible, owner: self, userData: nil) }
+                if !filtering && section.group.ordinary
+                    && (quick ? window?.isVisible == true : owner.desktopVisible)
+                    && draggingGroup == nil && visible.height >= DesktopLayout.row - 1
+                    && visible.width >= section.body.width - 1,
+                    owner.unseen.remove(section.entries[i].id) != nil
+                {
+                    (quick ? owner.surface?.board : owner.quickBoard)?.needsDisplay = true
+                }
+            }
+        }
     }
 
     func view(
@@ -469,6 +490,8 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
     }
 
     func cancelTransient() {
+        wallpaper.reset()
+        BackgroundCursor.end(self)
         controller?.hoverPreview.cancel(on: self)
         followTimers.values.forEach { $0.invalidate() }
         followTimers.removeAll()
@@ -586,8 +609,25 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
         if searchDragRect.contains(convert(point, from: superview)) { return self }
         return super.hitTest(point)
     }
-    override func mouseMoved(with event: NSEvent) { updateHover(convert(event.locationInWindow, from: nil)) }
-    override func mouseExited(with event: NSEvent) { updateHover(NSPoint(x: -1, y: -1)) }
+    func backgroundCursor(at point: CGPoint) -> NSCursor? {
+        guard controller?.menuTracking.isActive == false, !inLiveResize, down == nil,
+            sourceIDs.isEmpty, incoming == nil else { return nil }
+        if resizeHandle(at: point) != nil { return .columnResize }
+        if searchDragRect.contains(point) { return .openHand }
+        if !search.isHidden, search.searchTextBounds.contains(search.convert(point, from: self)) { return .iBeam }
+        if !editor.isHidden, editor.frame.contains(point) { return .iBeam }
+        return nil
+    }
+
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+    override func mouseMoved(with event: NSEvent) {
+        updateHover(convert(event.locationInWindow, from: nil))
+        BackgroundCursor.update(self, at: event.locationInWindow)
+    }
+    override func mouseExited(with event: NSEvent) {
+        BackgroundCursor.end(self)
+        updateHover(NSPoint(x: -1, y: -1))
+    }
     override func mouseDown(with event: NSEvent) { pointerDown(event) }
     override func mouseUp(with event: NSEvent) { pointerUp(event) }
     override func mouseDragged(with event: NSEvent) { pointerDragged(event) }
@@ -610,6 +650,8 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
     override func resetCursorRects() {
         super.resetCursorRects()
         if !searchDragRect.isNull { addCursorRect(searchDragRect, cursor: .openHand) }
-        for (_, rect) in handles { addCursorRect(rect, cursor: .resizeLeftRight) }
+        for handle in handles {
+            for region in handle.regions { addCursorRect(region, cursor: .columnResize) }
+        }
     }
 }

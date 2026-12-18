@@ -174,6 +174,116 @@ final class StopwatchIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testUpdateResumesOnlyRunningEntriesOnceWithoutOfflineTime() throws {
+        try withStore { store in
+            var time = 10.0
+            let old = StopwatchController(store: store, now: { time })
+            old.restore()
+            old.setEnabled(true)
+            let first = old.presentation.readings[0].id
+            let second = try XCTUnwrap(old.add())
+            let third = try XCTUnwrap(old.add())
+            old.setMode(.parallel)
+            old.toggle(first)
+            old.toggle(second)
+            time += 0.75
+            old.toggle(second)
+            old.toggle(third)
+            old.select(second)
+            time += 600
+            let update = UUID()
+            try old.prepareForUpdate(update) {
+                XCTAssertEqual(try store.load().update?.id, update)
+            }
+            old.stopForExit()
+            let saved = try store.load()
+            XCTAssertEqual(saved.update?.running, [first, third])
+            XCTAssertEqual(saved.entries.map(\.elapsed), [600.75, 0.75, 600])
+            time += 5
+            let new = StopwatchController(store: store, now: { time })
+            new.restore(afterUpdate: update)
+            XCTAssertEqual(new.presentation.readings.map(\.isRunning), [true, false, true])
+            XCTAssertEqual(new.presentation.readings.map(\.seconds), [600, 0, 600])
+            XCTAssertEqual(new.presentation.focus, second)
+            XCTAssertEqual(new.presentation.mode, .parallel)
+            XCTAssertNil(try store.load().update)
+            time += 0.25
+            new.tick()
+            XCTAssertEqual(new.presentation.readings.map(\.seconds), [601, 0, 600])
+            time += 5
+            new.tick()
+            XCTAssertEqual(try store.load().entries.map(\.elapsed), [606, 0.75, 605.25])
+            new.stopForExit()
+            let replay = StopwatchController(store: store, now: { time })
+            replay.restore(afterUpdate: update)
+            XCTAssertTrue(replay.presentation.readings.allSatisfy { !$0.isRunning })
+            replay.stopForExit()
+        }
+    }
+
+    @MainActor
+    func testRejectedUpdateLeavesOriginalTimerRunningAndClearsHandoff() throws {
+        try withStore { store in
+            var time = 10.0
+            let controller = StopwatchController(store: store, now: { time })
+            controller.restore()
+            controller.setEnabled(true)
+            controller.toggle(controller.presentation.readings[0].id)
+            time += 1
+            XCTAssertThrowsError(try controller.prepareForUpdate(UUID()) {
+                throw CocoaError(.fileWriteUnknown)
+            })
+            XCTAssertNil(try store.load().update)
+            time += 3
+            controller.tick()
+            XCTAssertTrue(controller.presentation.readings[0].isRunning)
+            XCTAssertEqual(controller.presentation.readings[0].seconds, 4)
+            controller.stopForExit()
+        }
+    }
+
+    @MainActor
+    func testOrdinaryLaunchAndInvalidUpdateCannotRestartTimers() throws {
+        try withStore { store in
+            let id = UUID()
+            var state = StopwatchState()
+            state.setEnabled(true, at: 0)
+            let first = state.settings.entries[0].id
+            let second = try XCTUnwrap(state.add())
+            state.toggle(first, at: 1)
+            let snapshot = state.snapshot(at: 3.5, forUpdate: id)
+            @MainActor func checkPaused(_ launch: UUID?) throws {
+                let app = StopwatchController(store: store, now: { 900 })
+                app.restore(afterUpdate: launch)
+                XCTAssertEqual(app.presentation.readings.first?.seconds, 2)
+                XCTAssertFalse(app.presentation.readings.contains(where: \.isRunning))
+                XCTAssertNil(try store.load().update)
+                app.stopForExit()
+            }
+            try store.save(snapshot)
+            try checkPaused(nil)
+            try store.save(snapshot)
+            try checkPaused(UUID())
+            for invalid in [[UUID()], [first, first], [first, second]] {
+                var copy = snapshot
+                copy.update = .init(id: id, running: invalid)
+                try store.save(copy)
+                try checkPaused(id)
+            }
+            var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as? [String: Any])
+            fields["update"] = ["running": "broken"]
+            try JSONSerialization.data(withJSONObject: fields).write(to: store.url)
+            try checkPaused(id)
+            try store.save(snapshot)
+            let rollback = StopwatchController(store: store, now: { 99 })
+            rollback.restore(afterUpdate: id)
+            XCTAssertTrue(rollback.presentation.readings[0].isRunning)
+            XCTAssertEqual(rollback.presentation.readings[0].seconds, 2)
+            rollback.stopForExit()
+        }
+    }
+
+    @MainActor
     func testCheckpointDisableSystemSleepAndRestartWithNoOfflineTime() throws {
         try withStore { store in
             var time = 50.0

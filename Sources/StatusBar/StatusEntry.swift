@@ -510,6 +510,38 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         synchronizeHighlight()
     }
 
+    func hoverSample(at point: CGPoint) -> StatusHover.Sample {
+        guard !removed, !isOpeningMenu, item.isVisible, NSEvent.pressedMouseButtons == 0,
+              let screen = NSScreen.screens.first(where: { StatusHover.contains(point, on: $0.frame) }),
+              point.y >= screen.frame.maxY - 48 else { return .outside }
+        // During reveal the button's window can still be offscreen. Only retry
+        // unknown geometry at the top edge where macOS actually reveals the bar.
+        guard let (button, source) = buttonLocation() else {
+            return point.y >= screen.frame.maxY - 4 ? .revealing : .outside
+        }
+        let frame: CGRect
+        if source == screen {
+            frame = button
+        } else {
+            guard NSScreen.screensHaveSeparateSpaces,
+                  let projected = StatusPanelShell.replicaFrame(of: button, from: source.frame, to: screen.frame,
+                                                               topRightArea: screen.auxiliaryTopRightArea) else { return .outside }
+            frame = projected
+        }
+        // Extend only hover into the top padding. Clicks and panel anchors
+        // continue to use the button's actual layout.
+        let hitPoint = point.y >= frame.maxY ? CGPoint(x: point.x, y: frame.midY) : point
+        guard let module = target(at: hitPoint, in: frame), let anchor = region(module, of: frame) else {
+            return .outside
+        }
+        guard let window = item.button?.window, window.isVisible,
+              StatusHover.menuBarContains(point, on: screen, localButton: source == screen ? window.windowNumber : nil)
+        else {
+            return .revealing
+        }
+        return .visible(.init(module: module, anchor: anchor, screen: screen))
+    }
+
     private func buttonLocation() -> (frame: NSRect, screen: NSScreen)? {
         guard !removed, let button = item.button, let window = button.window else { return nil }
         let frame = window.convertToScreen(button.convert(button.bounds, to: nil))

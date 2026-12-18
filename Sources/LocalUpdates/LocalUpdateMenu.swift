@@ -6,6 +6,7 @@ final class LocalUpdateMenu: NSObject, NSMenuDelegate {
     let item = NSMenuItem(title: "从本地安装包升级", action: nil, keyEquivalent: "")
     private let history: RecentUpdatePackages
     private var busy = false
+    private(set) var pending: (id: UUID, approval: FileHandle)?
     private weak var picker: NSOpenPanel?
 
     init(historyFile: URL) {
@@ -99,10 +100,15 @@ final class LocalUpdateMenu: NSObject, NSMenuDelegate {
                     guard WindowPresentation.shared.run(alert) == .alertSecondButtonReturn else { return }
                 case .install: break
                 }
-                try await Task.detached(priority: .userInitiated) {
+                let approval = try await Task.detached(priority: .userInitiated) {
                     try update.startHelper(source: source)
                 }.value
                 handedOff = true
+                pending = (update.workspace.id, approval)
+                defer {
+                    pending = nil
+                    try? approval.close()
+                }
                 NSApp.terminate(nil)
             } catch {
                 let alert = NSAlert()

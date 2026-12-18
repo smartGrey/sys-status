@@ -14,7 +14,7 @@ final class DesktopV3Tests: XCTestCase {
             try FileManager.default.createDirectory(at: root.appending(path: "文件夹 \(i)"), withIntermediateDirectories: false)
         }
         for i in 0..<n { try Data("test".utf8).write(to: root.appending(path: "记录 \(i).txt")) }
-        let owner = DesktopAssistantController(url: base.appending(path: "settings"), root: root, presentDesktop: false)
+        let owner = makeTestDesktop(url: base.appending(path: "settings"), root: root)
         var settings = owner.settings
         settings.showDisks = false
         XCTAssertTrue(owner.persist(settings))
@@ -139,6 +139,99 @@ final class DesktopV3Tests: XCTestCase {
     }
 
     @MainActor
+    func testMarqueeEdgeScrollRetainsOffscreenRowsAndPausesAcrossGroups() throws {
+        let owner = try fixture(64)
+        let window = try XCTUnwrap(owner.surface)
+        let board = window.board
+        let other = DesktopGroup(name: "另一组")
+        let ids = try XCTUnwrap(owner.organization.group(DesktopGroup.inbox)).items
+        owner.change {
+            $0.groups.append(other)
+            $0.columns[1].append(other.id)
+            $0.put(Array(ids.suffix(32)), in: other.id)
+        }
+        board.area = CGRect(x: 0, y: 0, width: 1400, height: 480)
+        board.reload()
+        board.scrollTo(board.sections[0], value: 0)
+        board.scrollTo(board.sections[1], value: 0)
+        board.reload()
+        let a = board.sections[0]
+        let b = board.sections[1]
+        let start = CGPoint(x: a.body.minX - 3, y: a.body.minY + 8)
+        let bottom = CGPoint(x: a.body.midX, y: a.body.maxY + 3)
+        func mouse(_ kind: NSEvent.EventType, _ point: CGPoint, flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: kind, location: board.convert(point, to: nil),
+                modifierFlags: flags, timestamp: 1, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        board.selection = [ids.last!]
+        board.mouseDown(with: try mouse(.leftMouseDown, start))
+        board.mouseDragged(with: try mouse(.leftMouseDragged, bottom))
+        let since = try XCTUnwrap(board.marqueeSession?.edge).since
+        let count = board.selection.count
+        XCTAssertFalse(board.selection.contains(ids.last!))
+        board.advanceMarquee(at: since + 0.15)
+        XCTAssertEqual(board.sections[0].offset, 0)
+        for i in 1...30 { board.advanceMarquee(at: since + 0.2 + Double(i) / 60) }
+        XCTAssertGreaterThan(board.sections[0].offset, DesktopLayout.row)
+        XCTAssertTrue(board.selection.contains(a.entries[0].id))
+        XCTAssertGreaterThan(board.selection.count, count)
+        let offset = board.sections[0].offset
+        board.mouseDragged(with: try mouse(.leftMouseDragged, .init(x: b.body.midX, y: bottom.y)))
+        XCTAssertTrue(board.selection.contains(b.entries[0].id))
+        XCTAssertNil(board.edgeTimer)
+        board.advanceMarquee(at: since + 1)
+        XCTAssertEqual(board.sections[0].offset, offset)
+        XCTAssertEqual(board.sections[1].offset, 0)
+        board.mouseDragged(with: try mouse(.leftMouseDragged, bottom))
+        let resumed = try XCTUnwrap(board.marqueeSession?.edge).since
+        board.advanceMarquee(at: resumed + 0.1)
+        XCTAssertEqual(board.sections[0].offset, offset)
+        board.advanceMarquee(at: resumed + 0.3)
+        XCTAssertGreaterThan(board.sections[0].offset, offset)
+        XCTAssertFalse(board.selection.contains(b.entries[0].id))
+        let top = CGPoint(x: a.body.midX, y: a.body.minY + 2)
+        board.mouseDragged(with: try mouse(.leftMouseDragged, top))
+        XCTAssertLessThan(board.selection.count, count)
+        let reversing = try XCTUnwrap(board.marqueeSession?.edge).since
+        for i in 1...8 { board.advanceMarquee(at: reversing + 0.2 + Double(i) / 60) }
+        XCTAssertLessThanOrEqual(board.sections[0].offset, offset + 1)
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 2, windowNumber: window.windowNumber, context: nil, characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))
+        XCTAssertTrue(board.handleKey(escape))
+        XCTAssertEqual(board.selection, [ids.last!])
+        XCTAssertNil(board.edgeTimer)
+        board.mouseDown(with: try mouse(.leftMouseDown, start, flags: .command))
+        board.mouseDragged(with: try mouse(.leftMouseDragged, bottom, flags: .command))
+        board.mouseUp(with: try mouse(.leftMouseUp, bottom, flags: .command))
+        XCTAssertTrue(board.selection.contains(ids.last!))
+        XCTAssertGreaterThan(board.selection.count, 1)
+        XCTAssertNil(board.edgeTimer)
+        XCTAssertNil(board.marqueeSession)
+    }
+
+    @MainActor
+    func testQuickMarqueeUsesPanelOffsetAndStopsAtEnd() throws {
+        let owner = try fixture(25)
+        owner.panelGroup = DesktopGroup.inbox
+        let board = DesktopBoard(owner: owner, quick: true)
+        board.reload()
+        let s = try XCTUnwrap(board.sections.first { $0.group.id == DesktopGroup.inbox })
+        board.down = CGPoint(x: s.body.minX - 2, y: s.body.minY + 2)
+        board.marqueeSession = DesktopMarquee(board: board, additive: false)
+        board.dragPoint = CGPoint(x: s.body.midX, y: board.boardBounds.maxY - 1)
+        board.refreshMarquee(now: 0)
+        XCTAssertNotNil(board.edgeTimer)
+        for _ in 0..<180 { board.advanceMarquee(at: 1) }
+        XCTAssertEqual(board.panelOffset, board.panelHeight - board.boardBounds.height)
+        XCTAssertEqual(board.selection, Set(s.entries.map(\.id)))
+        XCTAssertNil(board.edgeTimer)
+        board.cancelTransient()
+        XCTAssertNil(board.marquee)
+    }
+
+    @MainActor
     func testShowDesktopOnlyOnPlainWallpaperClick() throws {
         let owner = try fixture()
         let window = try XCTUnwrap(owner.surface)
@@ -147,8 +240,9 @@ final class DesktopV3Tests: XCTestCase {
         let blank = CGPoint(x: board.boardBounds.midX, y: board.viewport.minY + 4)
         let group = try XCTUnwrap(board.sections.first { $0.group.id == DesktopGroup.inbox })
         let inside = CGPoint(x: group.frame.minX + 2, y: group.body.midY)
-        let handle = try XCTUnwrap(board.handles.first?.1)
+        let handle = try XCTUnwrap(board.handles.first?.regions.first)
         var calls = 0
+        board.wallpaper.read = { _ in .covered([10]) }
         board.toggleSystemDesktop = { calls += 1 }
         func mouse(_ kind: NSEvent.EventType, _ p: CGPoint, _ time: Double,
                    flags: NSEvent.ModifierFlags = [], count: Int = 1) throws -> NSEvent {
@@ -206,6 +300,73 @@ final class DesktopV3Tests: XCTestCase {
     }
 
     @MainActor
+    func testColumnResizeNeedsAnAdjacentCardButShowsFullGuide() throws {
+        let owner = try fixture()
+        owner.change { $0.place(DesktopGroup.search, in: 1, before: nil, atBottom: true) }
+        let window = try XCTUnwrap(owner.surface)
+        let board = window.board
+        board.area = CGRect(x: 0, y: 0, width: 1500, height: 900)
+        board.reload()
+        let box = board.boardBounds
+        let handle = try XCTUnwrap(board.handles.first { $0.index == 0 })
+        XCTAssertFalse(board.handles.contains { $0.index == 2 }) // Two empty columns.
+        let top = CGPoint(x: handle.guide.midX, y: box.minY + 20)
+        let middle = CGPoint(x: top.x, y: box.midY)
+        let bottom = CGPoint(x: top.x, y: box.maxY - 20)
+        for point in [top, bottom] {
+            board.updateHover(point)
+            XCTAssertEqual(board.resizeGuide?.height, box.height)
+            XCTAssertTrue(board.backgroundCursor(at: point) === NSCursor.columnResize)
+        }
+        board.updateHover(middle)
+        XCTAssertNil(board.resizeGuide)
+        XCTAssertNil(board.backgroundCursor(at: middle))
+        XCTAssertFalse(handle.regions.contains { $0.contains(middle) })
+        func mouse(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: board.convert(point, to: nil), modifierFlags: [], timestamp: 1,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        var toggles = 0
+        board.wallpaper.read = { _ in .covered([10]) }
+        board.toggleSystemDesktop = { toggles += 1 }
+        board.mouseDown(with: try mouse(.leftMouseDown, middle))
+        XCTAssertNil(board.resize)
+        board.mouseUp(with: try mouse(.leftMouseUp, middle))
+        XCTAssertEqual(toggles, 1)
+
+        board.mouseDown(with: try mouse(.leftMouseDown, top))
+        let end = CGPoint(x: middle.x + 20, y: middle.y)
+        board.mouseDragged(with: try mouse(.leftMouseDragged, end))
+        XCTAssertEqual(board.resizeGuide?.midX, end.x)
+        XCTAssertEqual(board.resizeGuide?.height, box.height)
+        board.mouseUp(with: try mouse(.leftMouseUp, end))
+        XCTAssertNil(board.resizeGuide)
+        XCTAssertEqual(toggles, 1)
+    }
+
+    @MainActor
+    func testAdjustableMaterialDrawsDuringGroupAndSearchDrag() throws {
+        let owner = try fixture()
+        owner.changeStyle { $0.material = .adjustable; $0.blur = 0 }
+        let board = try XCTUnwrap(owner.surface?.board)
+        XCTAssertFalse(board.usesNativeGlass)
+        let bitmap = try XCTUnwrap(board.bitmapImageRepForCachingDisplay(in: board.bounds))
+        for id in [DesktopGroup.inbox, DesktopGroup.search] {
+            let title = try XCTUnwrap(board.sections.first { $0.group.id == id }?.title)
+            board.downGroup = id
+            board.down = CGPoint(x: title.minX + 20, y: title.midY)
+            board.dragGroup(to: CGPoint(x: board.boardBounds.midX, y: board.boardBounds.maxY - 10))
+            XCTAssertEqual(board.draggingGroup, id)
+            XCTAssertNotNil(board.groupPreview)
+            // Render mid-animation even when Reduce Motion disables the timer.
+            board.ease = 0.5
+            board.cacheDisplay(in: board.bounds, to: bitmap)
+            board.resetPointer()
+        }
+    }
+
+    @MainActor
     func testDesktopSearchMagnifierClickAndDrag() throws {
         let owner = try fixture()
         owner.changeStyle { $0.zoom = 110 }
@@ -224,6 +385,8 @@ final class DesktopV3Tests: XCTestCase {
                 windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
         }
         let icon = center(field.searchButtonBounds)
+        XCTAssertTrue(board.backgroundCursor(at: icon) === NSCursor.openHand)
+        XCTAssertTrue(board.backgroundCursor(at: center(field.searchTextBounds)) === NSCursor.iBeam)
         XCTAssertTrue(board.hitTest(board.convert(icon, to: board.superview)) === board)
         XCTAssertTrue(board.hitTest(board.convert(center(field.searchTextBounds), to: board.superview)) === field)
         board.mouseDown(with: try mouse(.leftMouseDown, at: icon))
@@ -358,6 +521,7 @@ final class DesktopV3Tests: XCTestCase {
     @MainActor
     func testDropRevealStaysAtTypeBoundary() throws {
         let owner = try fixture(20, folders: 32)
+        owner.changeStyle { $0.material = .adjustable; $0.blur = 0 }
         owner.change { $0.edit(DesktopGroup.inbox) { $0.directoriesFirst = true } }
         let board = owner.surface!.board
         board.scrollTo(board.sections[0], value: 0)
@@ -373,6 +537,11 @@ final class DesktopV3Tests: XCTestCase {
         XCTAssertTrue(s.body.intersects(try XCTUnwrap(board.insertion)))
         XCTAssertNil(board.lockedDrop?.target.folder)
         XCTAssertGreaterThan(board.dragImage(for: s.entries[0], count: 3).size.width, 100)
+        // Moving the insertion marker animates the board without lifting a group.
+        board.animateLayout()
+        board.ease = 0.5
+        let bitmap = try XCTUnwrap(board.bitmapImageRepForCachingDisplay(in: s.body))
+        board.cacheDisplay(in: s.body, to: bitmap)
         board.clearDrop()
         XCTAssertNil(board.lockedDrop)
     }
@@ -381,9 +550,20 @@ final class DesktopV3Tests: XCTestCase {
     func testPanelSizeAndScreenPolicy() throws {
         let owner = try fixture()
         let screen = try XCTUnwrap(NSScreen.main)
-        let panel = try XCTUnwrap(owner.panelContent.show(.zero, screen, false))
+        let anchor = CGRect(x: screen.visibleFrame.midX, y: screen.visibleFrame.maxY, width: 20, height: 22)
+        let panel = try XCTUnwrap(owner.panelContent.show(anchor, screen, false))
         XCTAssertTrue(panel.styleMask.contains(.resizable))
         XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
+        let quick = try XCTUnwrap(owner.quickBoard)
+        let field = quick.search
+        let icon = field.searchButtonBounds
+        XCTAssertNil(quick.backgroundCursor(at: field.convert(CGPoint(x: icon.midX, y: icon.midY), to: quick)))
+        XCTAssertTrue(quick.backgroundCursor(at: CGPoint(x: field.frame.midX, y: field.frame.midY)) === NSCursor.iBeam)
+        let chrome = try XCTUnwrap(panel.contentView as? PanelChrome)
+        let header = try XCTUnwrap(chrome.subviews.compactMap { $0 as? TrackedPanelDragView }.first)
+        XCTAssertTrue(header.backgroundCursor(at: CGPoint(x: 40, y: 20)) === NSCursor.openHand)
+        let pin = chrome.pin.frame
+        XCTAssertNil(header.backgroundCursor(at: header.convert(CGPoint(x: pin.midX, y: pin.midY), from: chrome)))
         XCTAssertFalse(owner.surface!.styleMask.contains(.nonactivatingPanel))
         XCTAssertTrue(owner.surface!.canBecomeMain)
         panel.setContentSize(CGSize(width: 460, height: 498))
@@ -808,5 +988,292 @@ extension DesktopV3Tests {
             XCTAssertGreaterThan(thumb.width, thumb.height)
             XCTAssertTrue(result?.details.contains(item.url.pathExtension == "png" ? "900 × 600" : "2 页") == true)
         }
+    }
+}
+
+extension DesktopV3Tests {
+    func testExposureRequiresLocalWindowAndCorroboratesShowDesktop() {
+        let screen = CGRect(x: -1652, y: -1083, width: 1652, height: 1083)
+        func window(_ id: Int, _ frame: CGRect, pid: Int = 1, layer: Int = 0, alpha: Double = 1,
+                    visible: Bool = true) -> [String: Any] {
+            [kCGWindowNumber as String: NSNumber(value: id), kCGWindowOwnerPID as String: NSNumber(value: pid),
+             kCGWindowLayer as String: layer, kCGWindowBounds as String: frame.dictionaryRepresentation,
+             kCGWindowAlpha as String: alpha, kCGWindowIsOnscreen as String: visible]
+        }
+        func resolve(_ list: [[String: Any]]) -> DesktopExposure {
+            .classify(list, display: screen, ownPID: 2, manager: 3)
+        }
+        let app = window(10, screen)
+        let moved = window(10, screen.offsetBy(dx: -1640, dy: 22))
+        let border = window(30, screen, pid: 3, layer: 18)
+        let elsewhere = screen.offsetBy(dx: screen.width, dy: screen.height)
+        XCTAssertEqual(resolve([app]), .covered([10]))
+        XCTAssertEqual(resolve([moved]), .clear)
+        XCTAssertEqual(resolve([border]), .clear)
+        XCTAssertEqual(resolve([border, moved]), .revealed([10]))
+        XCTAssertEqual(resolve([border, app]), .unknown)
+        XCTAssertEqual(resolve([window(30, elsewhere, pid: 3, layer: 18), moved]), .clear)
+        XCTAssertEqual(resolve([window(30, screen, layer: 18), moved]), .clear)
+        XCTAssertEqual(resolve([window(1, screen, pid: 2), window(2, elsewhere), window(3, screen, alpha: 0),
+                                window(4, screen, layer: 3), window(5, screen, visible: false),
+                                window(6, CGRect(x: -300, y: -300, width: 64, height: 64))]), .clear)
+        XCTAssertEqual(resolve([window(20, screen.offsetBy(dx: screen.width - 130, dy: 0)), app]), .covered([10, 20]))
+    }
+
+    @MainActor
+    func testWallpaperPreservesSelectionUntilReleaseAndAcrossWindowToggles() throws {
+        let owner = try fixture()
+        let window = try XCTUnwrap(owner.surface)
+        let board = window.board
+        board.reload()
+        let group = try XCTUnwrap(board.sections.first { $0.group.id == DesktopGroup.inbox })
+        let first = group.entries[0].id
+        let second = group.entries[1].id
+        let blank = CGPoint(x: board.boardBounds.midX, y: board.viewport.minY + 2)
+        var toggles = 0
+        board.wallpaper.read = { _ in .covered([11]) }
+        board.toggleSystemDesktop = { toggles += 1 }
+        func mouse(_ type: NSEvent.EventType, _ point: CGPoint, _ time: Double) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: board.convert(point, to: nil), modifierFlags: [], timestamp: time,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1))
+        }
+        func click(_ time: Double, _ point: CGPoint? = nil) throws {
+            board.mouseDown(with: try mouse(.leftMouseDown, point ?? blank, time))
+            board.mouseUp(with: try mouse(.leftMouseUp, point ?? blank, time + 0.02))
+        }
+        board.selection = [first, second]
+        board.anchor = first
+        board.selectionGroup = group.group.id
+        try click(1)
+        XCTAssertEqual(toggles, 1)
+        XCTAssertEqual(board.selection, [first, second])
+        XCTAssertEqual(board.anchor, first)
+
+        board.wallpaper.read = { _ in .revealed([11]) }
+        try click(1.15)
+        XCTAssertEqual(toggles, 1)
+        XCTAssertEqual(board.selection, [first, second])
+        try click(1.4, CGPoint(x: group.body.midX, y: group.rect(1).midY))
+        XCTAssertEqual(board.selection, [second])
+        try click(1.7)
+        XCTAssertEqual(toggles, 2)
+        XCTAssertEqual(board.selection, [second])
+
+        board.wallpaper.read = { _ in .clear }
+        board.mouseDown(with: try mouse(.leftMouseDown, blank, 1.8))
+        XCTAssertEqual(board.selection, [second])
+        board.mouseUp(with: try mouse(.leftMouseUp, blank, 1.85))
+        XCTAssertTrue(board.selection.isEmpty)
+        XCTAssertNil(board.anchor)
+        XCTAssertNil(board.selectionGroup)
+        try click(1.92)
+        XCTAssertEqual(toggles, 2)
+
+        board.selection = [first]
+        board.wallpaper.read = { _ in .unknown }
+        try click(3)
+        XCTAssertEqual(board.selection, [first])
+        board.wallpaper.read = { _ in .covered([11]) }
+        board.mouseDown(with: try mouse(.leftMouseDown, blank, 4))
+        board.wallpaper.read = { _ in .revealed([11]) }
+        board.mouseUp(with: try mouse(.leftMouseUp, blank, 4.1))
+        XCTAssertEqual(toggles, 2)
+        XCTAssertEqual(board.selection, [first])
+
+        let dismissal = try mouse(.leftMouseDown, blank, 5)
+        board.dismissingPress = dismissal
+        board.mouseDown(with: dismissal)
+        board.mouseUp(with: try mouse(.leftMouseUp, blank, 5.1))
+        XCTAssertEqual(toggles, 2)
+        XCTAssertEqual(board.selection, [first])
+        try click(5.3)
+        XCTAssertEqual(toggles, 3)
+        try click(6, CGPoint(x: group.frame.minX + 2, y: group.body.midY))
+        XCTAssertTrue(board.selection.isEmpty)
+        XCTAssertEqual(toggles, 3)
+    }
+
+    @MainActor
+    func testMarqueeAcrossHeaderAndDistantWallpaperKeepsDwellAndStopsOnOtherCard() throws {
+        let owner = try fixture(60)
+        let board = try XCTUnwrap(owner.surface?.board)
+        owner.changeStyle { $0.zoom = 110; $0.margin = 26; $0.gap = 16 }
+        board.area = CGRect(x: 0, y: 32, width: 1420, height: 540)
+        board.reload()
+        let section = try XCTUnwrap(board.sections.first { $0.group.id == DesktopGroup.inbox })
+        board.scrollTo(section, value: 300)
+        board.reload()
+        let list = try XCTUnwrap(board.sections.first { $0.group.id == DesktopGroup.inbox })
+        let top = CGPoint(x: list.body.midX, y: list.body.minY + 6)
+        let title = CGPoint(x: list.title.midX, y: list.title.minY + 1)
+        // Cross the empty middle columns without intersecting the recent-files list.
+        let far = CGPoint(x: board.viewport.midX, y: board.viewport.minY + 2)
+        let bottom = CGPoint(x: far.x, y: board.viewport.maxY - 2)
+        let initial = list.offset
+        XCTAssertGreaterThan(initial, 0)
+        board.down = CGPoint(x: list.body.midX, y: list.body.midY)
+        board.marqueeSession = DesktopMarquee(board: board, additive: false)
+        func drag(_ point: CGPoint, _ time: TimeInterval) {
+            board.dragPoint = point
+            board.refreshMarquee(now: time)
+        }
+        drag(top, 1)
+        let near = try XCTUnwrap(board.marqueeSession?.edge).velocity
+        XCTAssertLessThan(near, 0)
+        drag(title, 1.1)
+        let overTitle = try XCTUnwrap(board.marqueeSession?.edge).velocity
+        XCTAssertLessThan(overTitle, near)
+        drag(far, 1.18)
+        XCTAssertEqual(board.marqueeSession?.edge?.since, 1)
+        let overWallpaper = try XCTUnwrap(board.marqueeSession?.edge).velocity
+        XCTAssertLessThan(overWallpaper, overTitle)
+        board.advanceMarquee(at: 1.21)
+        XCTAssertEqual(try XCTUnwrap(board.sections.first { $0.group.id == list.group.id }).offset,
+                       initial + overWallpaper * 0.01, accuracy: 0.001)
+        let other = try XCTUnwrap(board.sections.first { $0.frame.minX > list.frame.maxX })
+        drag(CGPoint(x: other.title.midX, y: other.title.midY), 1.3)
+        XCTAssertNil(board.edgeTimer)
+        drag(far, 1.4)
+        XCTAssertEqual(board.marqueeSession?.edge?.since, 1.4)
+        drag(bottom, 1.5)
+        XCTAssertEqual(board.marqueeSession?.edge?.since, 1.5)
+        XCTAssertGreaterThan(try XCTUnwrap(board.marqueeSession?.edge).velocity, 0)
+        drag(CGPoint(x: board.bounds.maxX + 1, y: bottom.y), 1.6)
+        XCTAssertNil(board.edgeTimer)
+        drag(CGPoint(x: far.x, y: board.viewport.minY - 1), 1.7)
+        XCTAssertLessThan(try XCTUnwrap(board.marqueeSession?.edge).velocity, overWallpaper)
+        drag(CGPoint(x: far.x, y: board.bounds.minY - 1), 1.8)
+        XCTAssertNil(board.edgeTimer)
+        board.resetPointer()
+    }
+
+    @MainActor
+    func testMarqueePushAcrossMenuBarAndDock() throws {
+        let owner = try fixture(100)
+        let board = try XCTUnwrap(owner.surface?.board)
+        for zoom in stride(from: 80, through: 180, by: 10) {
+            owner.changeStyle { $0.zoom = zoom }
+            board.area = board.bounds.insetBy(dx: 20, dy: 36)
+            board.reload()
+            board.scrollTo(board.sections[0], value: 1200)
+            board.reload()
+            let list = board.sections[0]
+            board.down = CGPoint(x: list.body.midX, y: list.body.midY)
+            board.marqueeSession = DesktopMarquee(board: board, additive: false)
+            func drag(_ y: CGFloat, _ delta: CGFloat, _ time: TimeInterval) {
+                board.dragPoint = CGPoint(x: list.body.midX, y: y)
+                board.refreshMarquee(delta: delta, now: time)
+            }
+            drag(0, -300, 1)
+            let top = try XCTUnwrap(board.marqueeSession?.edge)
+            XCTAssertEqual(top.push, 0)
+            drag(0, -400, 1.1)
+            let faster = try XCTUnwrap(board.marqueeSession?.edge)
+            XCTAssertEqual(faster.push, 100)
+            XCTAssertLessThan(faster.velocity, top.velocity)
+            XCTAssertEqual(faster.since, 1)
+            board.advanceMarquee(at: 1.3)
+            let held = board.sections[0].offset
+            XCTAssertEqual(held, list.offset + faster.velocity * 0.05, accuracy: 0.001)
+            board.advanceMarquee(at: 1.3)
+            XCTAssertEqual(board.sections[0].offset, held)
+            XCTAssertEqual(board.marqueeSession?.edge?.velocity, faster.velocity)
+            drag(7, 7, 1.4)
+            XCTAssertLessThan(try XCTUnwrap(board.marqueeSession?.edge).push, 35)
+            drag(14, 7, 1.5)
+            XCTAssertEqual(board.marqueeSession?.edge?.push, 0)
+            let location = CGPoint(x: board.convert(try XCTUnwrap(board.down), to: nil).x, y: 1)
+            let bottom = board.convert(location, from: nil).y
+            func pushBottom() throws {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDragged, location: location,
+                    modifierFlags: [], timestamp: 1, windowNumber: try XCTUnwrap(board.window).windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                let cg = try XCTUnwrap(event.cgEvent)
+                cg.setIntegerValueField(.mouseEventDeltaY, value: 3000)
+                board.mouseDragged(with: try XCTUnwrap(NSEvent(cgEvent: cg)))
+            }
+            try pushBottom()
+            let reverse = try XCTUnwrap(board.marqueeSession?.edge).since
+            try pushBottom()
+            XCTAssertEqual(board.marqueeSession?.edge?.push, 4 * DesktopLayout.row)
+            XCTAssertEqual(board.marqueeSession?.edge?.since, reverse)
+            XCTAssertGreaterThan(try XCTUnwrap(board.marqueeSession?.edge).velocity, 0)
+            drag(board.bounds.maxY, 1, 1.8)
+            XCTAssertNil(board.edgeTimer)
+            drag(bottom, 200, 1.9)
+            XCTAssertEqual(board.marqueeSession?.edge?.push, 0)
+            drag(list.body.midY, -200, 2)
+            XCTAssertNil(board.edgeTimer)
+            board.resetPointer()
+        }
+    }
+
+    @MainActor
+    func testMarqueeElapsedTimeAndScreenChanges() throws {
+        let owner = try fixture(100)
+        let board = try XCTUnwrap(owner.surface?.board)
+        var offsets: [CGFloat] = []
+        for hz in [30, 60, 120] {
+            board.scrollTo(board.sections[0], value: 0)
+            board.reload()
+            let list = board.sections[0]
+            board.down = CGPoint(x: list.body.midX, y: list.body.midY)
+            board.marqueeSession = DesktopMarquee(board: board, additive: false)
+            board.dragPoint = CGPoint(x: list.body.midX, y: list.body.maxY + 10)
+            board.refreshMarquee(delta: 1, now: 0)
+            for i in 1...hz { board.advanceMarquee(at: 0.2 + Double(i) / Double(hz)) }
+            offsets.append(board.sections[0].offset)
+            board.resetPointer()
+        }
+        XCTAssertGreaterThan(offsets[0], 0)
+        for offset in offsets { XCTAssertEqual(offset, offsets[0], accuracy: 0.001) }
+        var settings = owner.settings
+        settings.display = DesktopDisplay.id(try XCTUnwrap(NSScreen.screens.first))
+        XCTAssertTrue(owner.persist(settings))
+        owner.awake = true
+        defer { owner.setAwake(false) }
+        board.marqueeSession = DesktopMarquee(board: board, additive: false)
+        owner.screensChanged()
+        XCTAssertNotNil(board.marqueeSession)
+        owner.screensChanged(spaceChanged: true)
+        XCTAssertNil(board.marqueeSession)
+    }
+
+    @MainActor
+    func testMarqueeStartingAboveListScrollsBackToOriginalRowWithoutOvershoot() throws {
+        let owner = try fixture(60)
+        let window = try XCTUnwrap(owner.surface)
+        let board = window.board
+        board.area = CGRect(x: 0, y: 0, width: 1400, height: 510)
+        board.reload()
+        let list = try XCTUnwrap(board.sections.first { $0.group.id == DesktopGroup.inbox })
+        board.scrollTo(list, value: 73)
+        board.reload()
+        let origin = CGPoint(x: list.body.midX, y: board.viewport.minY + 2)
+        let lower = CGPoint(x: board.viewport.midX, y: board.viewport.maxY - 3)
+        let upper = CGPoint(x: board.viewport.midX, y: board.viewport.minY + 4)
+        func mouse(_ kind: NSEvent.EventType, _ p: CGPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: kind, location: board.convert(p, to: nil), modifierFlags: [],
+                timestamp: 1, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        board.wallpaper.read = { _ in .covered([10]) }
+        board.toggleSystemDesktop = { XCTFail("Dragging back must never toggle windows") }
+        board.mouseDown(with: try mouse(.leftMouseDown, origin))
+        board.mouseDragged(with: try mouse(.leftMouseDragged, upper))
+        XCTAssertNil(board.edgeTimer)
+        board.mouseDragged(with: try mouse(.leftMouseDragged, lower))
+        let start = try XCTUnwrap(board.marqueeSession?.edge).since
+        for i in 1...10 { board.advanceMarquee(at: start + 0.2 + Double(i) / 60) }
+        XCTAssertGreaterThan(try XCTUnwrap(board.sections.first).offset, 73)
+        board.mouseDragged(with: try mouse(.leftMouseDragged, upper))
+        let reverse = try XCTUnwrap(board.marqueeSession?.edge).since
+        XCTAssertFalse(board.selection.isEmpty)
+        for i in 1...24 { board.advanceMarquee(at: reverse + 0.2 + Double(i) / 60) }
+        XCTAssertEqual(board.sections.first?.offset, 73)
+        XCTAssertTrue(board.selection.isEmpty)
+        XCTAssertNil(board.edgeTimer)
+        board.mouseUp(with: try mouse(.leftMouseUp, origin))
+        XCTAssertNil(board.marqueeSession)
     }
 }

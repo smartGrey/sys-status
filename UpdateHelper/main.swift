@@ -46,6 +46,12 @@ func run() async throws {
     try FileHandle.standardOutput.write(contentsOf: Data("ready".utf8))
     try FileHandle.standardOutput.close()
 
+    // A refused termination (e.g. a desktop file operation) closes the pipe without approval.
+    guard (try? FileHandle.standardInput.read(upToCount: UpdateWorkspace.approval.count)) == UpdateWorkspace.approval else {
+        workspace.discard()
+        return
+    }
+
     // Reparenting indicates the original process actually exited, even if its PID gets reused.
     let deadline = ContinuousClock.now + .seconds(60)
     while getppid() == parent {
@@ -62,7 +68,7 @@ func run() async throws {
         workspace.discard()
         // Another installation may have replaced the destination in the meantime.
         if (try? LocalUpdatePackage.read(destination)) != nil {
-            do { try await UpdateWorkspace.openApplication(at: destination) }
+            do { try await workspace.openApplication(at: destination) }
             catch let launchError {
                 present("\(error.localizedDescription)\n\(launchError.localizedDescription)")
                 return
@@ -72,7 +78,7 @@ func run() async throws {
         return
     }
     do {
-        try await workspace.install(launch: UpdateWorkspace.openApplication)
+        try await workspace.install(launch: workspace.openApplication)
     } catch {
         present(error.localizedDescription)
         return

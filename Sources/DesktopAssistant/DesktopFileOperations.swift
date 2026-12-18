@@ -56,6 +56,7 @@ struct DesktopJournal: Codable {
 /// The journal is informational on restart. Never replay a destructive operation.
 struct DesktopFileOperations: Sendable {
     let journal: URL
+    var desktopRoot: URL = .desktopDirectory
     var trash: @Sendable (URL) throws -> URL = { url in
         var result: NSURL?
         try FileManager.default.trashItem(at: url, resultingItemURL: &result)
@@ -91,7 +92,17 @@ struct DesktopFileOperations: Sendable {
         try FileManager.default.removeItem(at: journal)
     }
 
+    func checkFinderRecord(_ url: URL) throws {
+        guard DesktopIndex.isFinderRecord(url.lastPathComponent) else { return }
+        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath()
+        guard try DesktopStamp(parent) != DesktopStamp(desktopRoot) else {
+            throw DesktopError("无法更改桌面的访达布局记录")
+        }
+    }
+
     private func begin(_ record: DesktopJournal) throws {
+        // Covers incoming replacements, outgoing moves and undo, even for stale selections.
+        for url in record.locations { try checkFinderRecord(url) }
         guard try pending() == nil else { throw DesktopError("请先检查上次未完成的文件操作") }
         try AppDataFile.write(record, to: journal)
     }
@@ -292,6 +303,9 @@ extension DesktopFileOperations {
 enum DesktopErasure {
     static func check(_ file: DesktopFile, desktop: DesktopFile) throws {
         try desktop.verify()
+        guard !DesktopIndex.isFinderRecord(file.url.lastPathComponent) else {
+            throw DesktopError("无法删除桌面的访达布局记录")
+        }
         guard desktop.stamp.folder, file.url.deletingLastPathComponent().standardizedFileURL.path == desktop.url.path,
             desktop.stamp.device == file.stamp.device
         else { throw DesktopError("只允许删除桌面项目") }

@@ -33,11 +33,13 @@ struct PreparedLocalUpdate {
     }
 
     // The old app only starts its normal shutdown after the helper has acknowledged the handoff.
-    func startHelper(source: URL) throws {
+    func startHelper(source: URL) throws -> FileHandle {
         let process = Process()
         process.executableURL = workspace.destination.appending(path: "Contents/MacOS/NetRateUpdater")
         process.arguments = [String(getpid()), workspace.id.uuidString, installed.hash.base64EncodedString(),
                              candidate.hash.base64EncodedString(), source.path]
+        let approval = Pipe()
+        process.standardInput = approval
         let reply = Pipe()
         process.standardOutput = reply
         try process.run()
@@ -45,5 +47,6 @@ struct PreparedLocalUpdate {
         guard answer == Data("ready".utf8) else {
             throw LocalUpdateError(String(data: answer, encoding: .utf8).flatMap { $0.isEmpty ? nil : $0 } ?? "更新助手未能启动。")
         }
+        return approval.fileHandleForWriting
     }
 }

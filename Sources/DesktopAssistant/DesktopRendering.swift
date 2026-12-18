@@ -201,7 +201,7 @@ extension DesktopBoard {
         for s in sections where s.frame.contains(old) || s.frame.contains(point) {
             setNeedsDisplay(s.frame)
         }
-        if handles.contains(where: { $0.1.contains(point) || $0.1.contains(old) }) { needsDisplay = true }
+        if resizeHandle(at: point)?.index != resizeHandle(at: old)?.index { needsDisplay = true }
     }
     func cardPath(_ frame: CGRect, style: DesktopStyle, floating: Bool) -> NSBezierPath {
         let radius = min(style.radius, frame.height / 2, frame.width / 2)
@@ -484,7 +484,9 @@ extension DesktopBoard {
                 guard frame.intersects(box), frame.insetBy(dx: -20, dy: -20).intersects(dirtyRect) else { continue }
                 let card = cardPath(frame, style: owner.displayStyle, floating: false)
                 let shape = box.contains(frame) ? card.cgPath : card.cgPath.intersection(CGPath(rect: box, transform: nil))
-                if ease > 0 && silhouette.bounds.intersects(frame) {
+                guard !shape.isEmpty else { continue }
+                // AppKit raises an exception if bounds is read before the first path is appended.
+                if ease > 0 && !silhouette.isEmpty && silhouette.bounds.intersects(frame) {
                     let union = silhouette.cgPath.union(shape)
                     silhouette.removeAllPoints()
                     silhouette.append(NSBezierPath(cgPath: union))
@@ -523,7 +525,7 @@ extension DesktopBoard {
             s.frame = liftFrame
             paintSection(s, owner: owner, floating: true)
         }
-        for (i, rect) in handles where rect.contains(hover) || resize?.index == i {
+        if let rect = resizeGuide {
             let dark = (backdrop?.tones?.average(rect, in: bounds) ?? 0.2) > 0.5
             fill(
                 .init(x: rect.midX - 1, y: rect.minY + 4, width: 2, height: rect.height - 8),
@@ -541,7 +543,7 @@ extension DesktopBoard {
                 .init(x: box.maxX - 3, y: box.minY + panelOffset * scale, width: 3, height: box.height * scale),
                 .white.withAlphaComponent(0.42), radius: 2)
         }
-        if let marquee {
+        if let marquee, !marquee.isEmpty {
             fill(marquee, DesktopPalette.selection, radius: 3)
             DesktopPalette.edge.setStroke()
             NSBezierPath(rect: marquee).stroke()

@@ -38,6 +38,11 @@ struct StopwatchEntry: Codable, Equatable, Identifiable {
     }
 }
 
+struct StopwatchUpdate: Codable, Equatable {
+    let id: UUID
+    let running: [UUID]
+}
+
 struct StopwatchSettings: Codable, Equatable {
     let version: Int
     var enabled = false
@@ -45,6 +50,7 @@ struct StopwatchSettings: Codable, Equatable {
     var focus: UUID?
     var mode: StopwatchMode = .exclusive
     var shortcuts = StopwatchShortcuts()
+    var update: StopwatchUpdate?
 
     init() {
         let first = StopwatchEntry(name: "秒表1")
@@ -112,8 +118,13 @@ struct StopwatchState: Equatable {
     private var started: [UUID: TimeInterval] = [:]
     private var requestedExclusive = false
 
-    init(settings: StopwatchSettings = StopwatchSettings()) {
+    init(settings: StopwatchSettings = StopwatchSettings(), resuming running: [UUID] = [], at now: TimeInterval = 0) {
         self.settings = settings
+        self.settings.update = nil
+        if settings.enabled, settings.mode == .parallel || running.count <= 1,
+           Set(running).count == running.count, Set(running).isSubset(of: settings.entries.map(\.id)) {
+            started = Dictionary(uniqueKeysWithValues: running.map { ($0, now) })
+        }
         repairFocus(startingAt: settings.entries.firstIndex { $0.id == settings.focus } ?? 0)
     }
 
@@ -151,8 +162,11 @@ struct StopwatchState: Equatable {
                                      modeHint: modeHint, shortcuts: settings.shortcuts)
     }
 
-    func snapshot(at now: TimeInterval) -> StopwatchSettings {
+    func snapshot(at now: TimeInterval, forUpdate id: UUID? = nil) -> StopwatchSettings {
         var copy = settings
+        if let id, hasRunningEntries {
+            copy.update = StopwatchUpdate(id: id, running: settings.entries.map(\.id).filter { started[$0] != nil })
+        }
         for index in copy.entries.indices {
             copy.entries[index].elapsed = elapsed(settings.entries[index], at: now)
         }
@@ -286,7 +300,15 @@ struct StopwatchStore {
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return StopwatchSettings()
         }
-        let settings = try JSONDecoder().decode(StopwatchSettings.self, from: data)
+        let settings: StopwatchSettings
+        do {
+            settings = try JSONDecoder().decode(StopwatchSettings.self, from: data)
+        } catch {
+            // Damaged optional handoff data must not make saved times unreadable.
+            guard var fields = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  fields.removeValue(forKey: "update") != nil else { throw error }
+            settings = try JSONDecoder().decode(StopwatchSettings.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
         guard settings.isValid else { throw CocoaError(.fileReadCorruptFile) }
         return settings
     }

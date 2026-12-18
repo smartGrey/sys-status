@@ -44,6 +44,11 @@ class StatusPanelWindow: NSPanel {
     override var canBecomeMain: Bool { false }
     override func cancelOperation(_ sender: Any?) { dismissPanel?() }
 
+    override func orderOut(_ sender: Any?) {
+        BackgroundCursor.end(in: self)
+        super.orderOut(sender)
+    }
+
     func place(size: NSSize, under anchor: NSRect, on screen: NSScreen, trailing: Bool = false) {
         let bounds = (isMovable ? self.screen ?? screen : screen).visibleFrame.insetBy(dx: 8, dy: 0)
         let rect = isMovable ? StatusPanelGeometry.pinnedFrame(size: size, previous: frame, within: bounds)
@@ -103,6 +108,29 @@ class PanelDragView: NSView {
     override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
 }
 
+class TrackedPanelDragView: PanelDragView, BackgroundCursorSource {
+    private var tracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseMoved, .mouseEnteredAndExited], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    func backgroundCursor(at point: CGPoint) -> NSCursor? {
+        // The header spans the pin and accessory controls, which own their own cursor.
+        guard let root = window?.contentView, root.hitTest(convert(point, to: root.superview)) === self else { return nil }
+        return .openHand
+    }
+
+    override func mouseEntered(with event: NSEvent) { BackgroundCursor.update(self, at: event.locationInWindow) }
+    override func mouseMoved(with event: NSEvent) { BackgroundCursor.update(self, at: event.locationInWindow) }
+    override func mouseExited(with event: NSEvent) { BackgroundCursor.end(self) }
+}
+
 struct PanelDragBackground: NSViewRepresentable {
     func makeNSView(context: Context) -> PanelDragView { PanelDragView() }
     func updateNSView(_ nsView: PanelDragView, context: Context) {}
@@ -122,7 +150,7 @@ struct PanelControlRegion: NSViewRepresentable {
 final class PanelChrome: NSView {
     nonisolated static let headerHeight: CGFloat = 40
     let body: NSView
-    private let header = PanelDragView()
+    private let header = TrackedPanelDragView()
     let pin = PanelPinButton()
     private let title: NSTextField
     private let accessory: NSView?

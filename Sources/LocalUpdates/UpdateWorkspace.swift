@@ -4,6 +4,16 @@ import Darwin
 struct UpdateWorkspace {
     let destination: URL
     let id: UUID
+    static let approval = Data([1])
+    private static let launchFlag = "--netrate-local-update"
+
+    var launchArguments: [String] { [Self.launchFlag, id.uuidString] }
+
+    static func launchedUpdate(in arguments: [String]) -> UUID? {
+        guard let i = arguments.firstIndex(of: launchFlag), i + 1 < arguments.count else { return nil }
+        return UUID(uuidString: arguments[i + 1])
+    }
+
     var directory: URL { destination.deletingLastPathComponent().appending(path: ".netrate-update-" + id.uuidString) }
     var staged: URL { directory.appending(path: destination.lastPathComponent, directoryHint: .isDirectory) }
 
@@ -51,8 +61,10 @@ struct UpdateWorkspace {
     }
 
     @MainActor
-    static func openApplication(at url: URL) async throws {
-        let app = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+    func openApplication(at url: URL) async throws {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.arguments = launchArguments
+        let app = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
         guard !app.isTerminated, app.bundleURL?.standardizedFileURL.resolvingSymlinksInPath().path ==
                 url.standardizedFileURL.resolvingSymlinksInPath().path else {
             throw LocalUpdateError("macOS 未能从安装位置启动应用。")

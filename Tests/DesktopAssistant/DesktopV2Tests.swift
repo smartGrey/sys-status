@@ -85,7 +85,7 @@ final class DesktopV2Tests: XCTestCase {
         let base = try temporaryDirectory()
         let root = try folder(base, "Desktop")
         for i in 0..<30 { try file(root, "任务 \(i).txt") }
-        let owner = DesktopAssistantController(url: base.appending(path: "settings"), root: root, presentDesktop: false)
+        let owner = makeTestDesktop(url: base.appending(path: "settings"), root: root)
         owner.setEnabled(true)
         defer { owner.setEnabled(false) }
         owner.apply(try index(root))
@@ -134,7 +134,7 @@ final class DesktopV2Tests: XCTestCase {
         let base = try temporaryDirectory()
         let root = try folder(base, "Desktop")
         let url = try file(root, "a.txt")
-        let owner = DesktopAssistantController(url: base.appending(path: "settings"), root: root, presentDesktop: false)
+        let owner = makeTestDesktop(url: base.appending(path: "settings"), root: root)
         owner.setEnabled(true)
         defer { owner.setEnabled(false) }
         owner.apply(try index(root))
@@ -158,7 +158,7 @@ final class DesktopV2Tests: XCTestCase {
         let root = try folder(base, "Desktop")
         for name in ["项目 A", "项目 B"] { _ = try folder(root, name) }
         for name in ["报价单.pdf", "合同.pdf"] { try file(root, name) }
-        let owner = DesktopAssistantController(url: base.appending(path: "settings"), root: root, presentDesktop: false)
+        let owner = makeTestDesktop(url: base.appending(path: "settings"), root: root)
         owner.setEnabled(true)
         defer { owner.setEnabled(false) }
         owner.apply(try index(root))
@@ -259,40 +259,193 @@ final class DesktopV2Tests: XCTestCase {
         XCTAssertGreaterThan(grid.plan(horizontal: 340, vertical: 96, margin: 60).missing, 0)
     }
 
-    @MainActor
-    func testFinderTrialApplyAndInterruptedRollbackUseOnlyFakeCoordinates() async throws {
-        let root = try temporaryDirectory()
-        let area = CGRect(x: -1000, y: -50, width: 1000, height: 900)
+    private func finderSnapshot(_ root: URL) throws -> FinderSnapshot {
         let stamp = try DesktopStamp(root)
-        let initial = FinderSnapshot(
-            positions: ["a": .init(x: -900, y: 30), "b": .init(x: -750, y: 30)], stamps: ["a": stamp, "b": stamp],
-            icon: 48, text: 15, right: true, topology: ["screen": area])
-        let plan = ["a": CGPoint(x: -910, y: 150), "b": CGPoint(x: -740, y: 230)]
-        var live = initial
-        var fail = false
-        var finder = FinderDesktopLayout(directory: root)
-        finder.readOverride = { live }
-        finder.moveOverride = { key, from, to in
-            if fail && key == "b" { throw DesktopError("模拟中断") }
-            XCTAssertEqual(live.positions[key], from)
-            live.positions[key] = to
+        return FinderSnapshot(
+            positions: ["a": .init(x: -900, y: 30), "b": .init(x: -750, y: 30), "disk": .init(x: -500, y: 30)],
+            stamps: ["a": stamp, "b": stamp], icon: 48, text: 15, right: true,
+            topology: ["screen": CGRect(x: -1000, y: -50, width: 1000, height: 900)])
+    }
+
+    @MainActor
+    func testFinderIsReadOnlyDuringDesktopUseAndCancelledPreviews() async throws {
+        let base = try temporaryDirectory()
+        let root = try folder(base, "Desktop")
+        let file = try file(root, "sample.txt")
+        let screen = try XCTUnwrap(NSScreen.screens.first)
+        let frame = FinderDesktopLayout.coordinates(screen.visibleFrame)
+        let key = file.absoluteString
+        var live = FinderSnapshot(
+            positions: [key: CGPoint(x: frame.midX.rounded(), y: frame.midY.rounded())],
+            stamps: [key: try DesktopStamp(file)], icon: 48, text: 15, right: true, topology: ["primary": frame])
+        let owner = makeTestDesktop(url: base.appending(path: "settings"), root: root)
+        var reads = 0
+        owner.finder.readOverride = { reads += 1; return live }
+        owner.finder.moveOverride = { _, _, _ in XCTFail("Only Apply may write positions") }
+        owner.setEnabled(true)
+        owner.setAwake(true)
+        defer { owner.setAwake(false); owner.setEnabled(false) }
+        try await waitUntil { owner.rootIdentity != nil }
+        owner.surface = DesktopWindow(owner: owner, screen: screen)
+        for count in [3, 1, 3] {
+            live.topology = ["primary": frame]
+            for n in 1..<count { live.topology[String(n)] = frame.offsetBy(dx: frame.width * CGFloat(n), dy: 0) }
+            owner.screensChanged()
+            await owner.displayChange?.value
         }
-        try await finder.apply(plan, from: initial, trial: true)
-        XCTAssertEqual(live, initial)
-        fail = true
-        do {
-            try await finder.apply(plan, from: initial, trial: false)
-            XCTFail("Expected an interrupted batch")
-        } catch { XCTAssertEqual(live, initial) }
-        fail = false
-        try await finder.apply(plan, from: initial, trial: false)
-        XCTAssertEqual(live.positions, plan)
+        let custom = DesktopGroup(name: "整理中")
+        owner.change {
+            $0.groups.append(custom)
+            $0.columns[1].append(custom.id)
+        }
+        XCTAssertEqual(owner.organization.group(custom.id), custom)
+        XCTAssertEqual(try owner.store.load().organization.group(custom.id), custom)
+        owner.changeStyle { $0.zoom = 90 }
+        owner.toggleReveal()
+        owner.toggleReveal()
+        XCTAssertEqual(reads, 0)
+        XCTAssertFalse(owner.finder.hasBackup)
+        var old = live
+        old.positions[key]?.x += 70
+        let original = try AppDataFile.write(old, to: owner.finder.backup)
+        for restore in [false, true] {
+            let preview = try owner.makeFinderPreview(restore: restore, screen: screen)
+            preview.contentView?.layoutSubtreeIfNeeded()
+            preview.close()
+        }
+        owner.setEnabled(false)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(try Data(contentsOf: owner.finder.backup), original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: owner.finder.recovery.path))
+    }
+
+    @MainActor
+    func testFinderApplyAndRestoreMoveOccupantsFirstAndVerifyEveryStep() async throws {
+        let root = try temporaryDirectory()
+        let initial = try finderSnapshot(root)
+        let plan = ["a": CGPoint(x: -750, y: 30), "b": CGPoint(x: -740, y: 230)]
+        var live = initial
+        var writes: [String] = []
+        var verified = false
+        var finder = FinderDesktopLayout(directory: root)
+        let pending = finder.recovery
+        finder.readOverride = { verified = true; return live }
+        finder.moveOverride = { key, from, to in
+            XCTAssertTrue(verified)
+            verified = false
+            XCTAssertTrue(FileManager.default.fileExists(atPath: pending.path))
+            XCTAssertEqual(live.positions[key], from)
+            XCTAssertTrue(live.blockers(at: to, except: key).isEmpty)
+            live.positions[key] = to
+            writes.append(key)
+        }
+        try await finder.apply(plan, from: initial, action: .arrange)
+        XCTAssertTrue(verified)
+        XCTAssertEqual(writes, ["b", "a"])
+        XCTAssertEqual(live.positions["disk"], initial.positions["disk"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: pending.path))
         let saved = try JSONDecoder().decode(FinderSnapshot.self, from: Data(contentsOf: finder.backup))
         XCTAssertEqual(saved, initial)
+        try await finder.apply(saved.positions.filter { saved.stamps[$0.key] != nil }, from: live, action: .restore)
+        XCTAssertEqual(writes, ["b", "a", "a", "b"])
+        XCTAssertEqual(live, initial)
         let script = try FinderDesktopLayout.script(key: root.absoluteString, from: .zero, to: CGPoint(x: -100, y: 200))
         var error: NSDictionary?
         XCTAssertTrue(NSAppleScript(source: script)?.compileAndReturnError(&error) == true)
         XCTAssertNil(error)
+    }
+
+    @MainActor
+    func testFinderRejectsCycleAndStalePreviewBeforeBackup() async throws {
+        let root = try temporaryDirectory()
+        let initial = try finderSnapshot(root)
+        var live = initial
+        var finder = FinderDesktopLayout(directory: root)
+        finder.readOverride = { live }
+        finder.moveOverride = { _, _, _ in XCTFail("Preflight must not move icons") }
+        var plan = ["a": CGPoint(x: -750, y: 30), "b": CGPoint(x: -900, y: 30)]
+        for change in 0...4 {
+            live = initial
+            if change != 0 { plan["b"] = CGPoint(x: -740, y: 230) }
+            switch change {
+            case 1: live.icon = 64
+            case 2: live.positions["disk"] = .zero
+            case 3: live.text = 17
+            case 4: live.right.toggle()
+            default: break
+            }
+            do {
+                try await finder.apply(plan, from: initial, action: .arrange)
+                XCTFail("Expected an unsafe plan")
+            } catch { XCTAssertFalse(finder.hasBackup) }
+        }
+    }
+
+    @MainActor
+    func testFinderRollbackOnlyRevertsConfirmedUnchangedMoves() async throws {
+        enum Failure: CaseIterable { case first, second, display, manual, occupied, disk }
+        for failure in Failure.allCases {
+            let root = try temporaryDirectory()
+            let initial = try finderSnapshot(root)
+            let plan = ["a": CGPoint(x: -910, y: 150), "b": CGPoint(x: -740, y: 230)]
+            var live = initial
+            var writes: [String] = []
+            var finder = FinderDesktopLayout(directory: root)
+            finder.readOverride = { live }
+            finder.moveOverride = { key, from, to in
+                writes.append(key)
+                if failure == .first || (failure == .second && key == "b") { throw DesktopError("模拟中断") }
+                XCTAssertEqual(live.positions[key], from)
+                live.positions[key] = to
+                if writes.count == 1 {
+                    switch failure {
+                    case .display: live.topology["external"] = CGRect(x: 0, y: 0, width: 900, height: 900)
+                    case .manual: live.positions[key] = CGPoint(x: -600, y: 400)
+                    case .occupied: live.positions["disk"] = from
+                    default: break
+                    }
+                } else if failure == .disk && writes.count == 2 { live.positions["disk"] = .zero }
+            }
+            do {
+                try await finder.apply(plan, from: initial, action: .arrange)
+                XCTFail("Expected interruption")
+            } catch {
+                switch failure {
+                case .first, .second:
+                    XCTAssertEqual(writes, failure == .first ? ["a"] : ["a", "b", "a"])
+                    XCTAssertEqual(live, initial)
+                    XCTAssertFalse(finder.hasBackup)
+                case .display, .manual, .occupied, .disk:
+                    XCTAssertEqual(writes, failure == .disk ? ["a", "b", "b", "a"] : ["a"])
+                    XCTAssertEqual(try JSONDecoder().decode(FinderSnapshot.self, from: Data(contentsOf: finder.recovery)), initial)
+                }
+            }
+        }
+    }
+
+    func testDesktopFinderRecordProtectedEvenWhenHiddenFilesAreShown() throws {
+        let base = try temporaryDirectory()
+        let root = try folder(base, "Desktop")
+        let desktop = try DesktopFile(root)
+        let record = try DesktopFile(file(root, ".DS_Store"))
+        let other = try DesktopFile(file(root, ".hidden"))
+        let incoming = try DesktopFile(file(base, ".DS_Store"))
+        let engine = DesktopFileOperations(journal: base.appending(path: "journal"), desktopRoot: root) { _ in
+            XCTFail("Should not trash Finder metadata")
+            throw DesktopError("unexpected trash")
+        }
+        XCTAssertEqual(try index(root).entries.map(\.name), [".hidden"])
+        XCTAssertThrowsError(try engine.discard(record))
+        XCTAssertThrowsError(try engine.erase(record, desktop: desktop))
+        XCTAssertThrowsError(try engine.transfer(record, into: desktop, name: "renamed", copy: false))
+        XCTAssertThrowsError(try engine.transfer(incoming, into: desktop, name: ".DS_Store", copy: true, replacing: record))
+        XCTAssertThrowsError(try engine.transfer(other, into: desktop, name: ".ds_store", copy: false))
+        XCTAssertNil(try engine.pending())
+        try record.verify()
+        try other.verify()
+        try incoming.verify()
+        let subfolder = try DesktopFile(folder(root, "sub"))
+        _ = try engine.transfer(incoming, into: subfolder, name: ".DS_Store", copy: true)
     }
 
     func testErasureRejectsNewNestedContentAfterPreflight() throws {
@@ -313,7 +466,7 @@ final class DesktopV2Tests: XCTestCase {
         let root = try folder(base, "Desktop")
         try file(root, "a.txt")
         try file(root, "b.txt")
-        let owner = DesktopAssistantController(url: base.appending(path: "settings"), root: root, presentDesktop: false)
+        let owner = makeTestDesktop(url: base.appending(path: "settings"), root: root)
         owner.setEnabled(true)
         owner.setAwake(true)
         defer {
@@ -344,7 +497,7 @@ final class DesktopV2Tests: XCTestCase {
         let base = try temporaryDirectory()
         let root = try folder(base, "Desktop")
         try file(root, "screen.txt")
-        let owner = DesktopAssistantController(url: base.appending(path: "settings"), root: root, presentDesktop: false)
+        let owner = makeTestDesktop(url: base.appending(path: "settings"), root: root)
         owner.setEnabled(true)
         defer { owner.setEnabled(false) }
         owner.apply(try index(root))

@@ -46,9 +46,27 @@ final class StopwatchController {
         presentation = state.presentation(at: now())
     }
 
-    func restore() {
+    func restore(afterUpdate id: UUID? = nil) {
         do {
-            state = StopwatchState(settings: try store.load())
+            var settings = try store.load()
+            var running: [UUID] = []
+            if let update = settings.update {
+                // Consume before starting timers. An ordinary launch also retires a stale handoff.
+                settings.update = nil
+                do {
+                    try store.save(settings)
+                    if update.id == id { running = update.running }
+                } catch {
+                    needsSave = true
+                    saveError = error
+                    log.error("Cannot clear StopWatch update: \(String(describing: error), privacy: .public)")
+                    OperationFeedback.menu.show("无法清除升级记录，秒表已暂停")
+                }
+            }
+            let time = now()
+            state = StopwatchState(settings: settings, resuming: running, at: time)
+            scheduleCheckpoint(after: time)
+            updateTimer()
         } catch {
             loadError = error
             log.error("Cannot read StopWatch data: \(String(describing: error), privacy: .public)")
@@ -92,6 +110,23 @@ final class StopwatchController {
     func pauseForSystemSleep() {
         hotKeys.clearHeldKeys()
         settle()
+    }
+
+    // Commit the running IDs and elapsed times together. A rejected handoff
+    // must leave the old app timing normally and retire the one-shot record.
+    func prepareForUpdate(_ id: UUID, approve: () throws -> Void) throws {
+        guard state.hasRunningEntries else { return try approve() }
+        let time = now()
+        try store.save(state.snapshot(at: time, forUpdate: id))
+        do {
+            try approve()
+        } catch {
+            save(at: time)
+            throw error
+        }
+        state.pauseAll(at: time)
+        needsSave = false
+        updateTimer()
     }
 
     func stopForExit() {

@@ -145,30 +145,8 @@ private final class SiteNameButton: NSButton {
 }
 
 @MainActor
-private enum BackgroundCursor {
-    // A nonactivating panel needs WindowServer's permission to display its cursor.
-    // Resolve the SPI at runtime and use it only while this panel owns the pointer.
-    static let setEnabled: ((Bool) -> Bool)? = {
-        guard let symbols = dlopen(nil, RTLD_LAZY) else { return nil }
-        defer { dlclose(symbols) }
-        guard let connectionSymbol = dlsym(symbols, "CGSMainConnectionID"),
-              let propertySymbol = dlsym(symbols, "SLSSetConnectionProperty") else { return nil }
-        typealias MainConnection = @convention(c) () -> UInt32
-        typealias SetProperty = @convention(c) (UInt32, UInt32, CFString, CFTypeRef) -> Int32
-        let connection = unsafeBitCast(connectionSymbol, to: MainConnection.self)
-        let setProperty = unsafeBitCast(propertySymbol, to: SetProperty.self)
-        return { enabled in
-            let id = connection()
-            return setProperty(id, id, "SetsCursorInBackground" as CFString, enabled ? kCFBooleanTrue : kCFBooleanFalse) == 0
-        }
-    }()
-}
-
-@MainActor
-private final class HoverDragSurface: PanelDragView {
+private final class HoverDragSurface: TrackedPanelDragView {
     weak var card: HoverCard?
-    private var pointerTracking: NSTrackingArea?
-    private var backgroundCursorEnabled = false
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         if let superview, card?.siteButton(at: superview.convert(point, to: nil)) != nil { return nil }
@@ -177,44 +155,8 @@ private final class HoverDragSurface: PanelDragView {
 
     override func scrollWheel(with event: NSEvent) { card?.scrollContent(with: event) }
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let pointerTracking { removeTrackingArea(pointerTracking) }
-        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited, .mouseMoved],
-                                  owner: self, userInfo: nil)
-        pointerTracking = area
-        addTrackingArea(area)
-    }
-
-    override func mouseEntered(with event: NSEvent) { updateCursor(at: event.locationInWindow) }
-    override func mouseMoved(with event: NSEvent) { updateCursor(at: event.locationInWindow) }
-    override func mouseExited(with event: NSEvent) { endCursorTracking() }
-
-    private func updateCursor(at point: NSPoint) {
-        guard let window, window.isVisible,
-              NSWindow.windowNumber(at: window.convertPoint(toScreen: point), belowWindowWithWindowNumber: 0) == window.windowNumber
-        else { endCursorTracking(); return }
-        if !backgroundCursorEnabled, BackgroundCursor.setEnabled?(true) == true {
-            backgroundCursorEnabled = true
-            // The WindowServer may install the frontmost app's cursor on entry.
-            // Reapply once after that transition, using the actual pointer position.
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(25)) { [weak self] in
-                guard let self, self.backgroundCursorEnabled, let window = self.window else { return }
-                self.updateCursor(at: window.mouseLocationOutsideOfEventStream)
-            }
-        }
-        let cursor: NSCursor = card?.canDrag(at: point) == true ? .openHand : .arrow
-        cursor.set()
-    }
-
-    func endCursorTracking() {
-        if backgroundCursorEnabled {
-            _ = BackgroundCursor.setEnabled?(false)
-            backgroundCursorEnabled = false
-        }
-        // Reset AppKit's local cursor after giving the frontmost app control.
-        // Reentering must select the hand again even if that was our last cursor.
-        NSCursor.arrow.set()
+    override func backgroundCursor(at point: CGPoint) -> NSCursor? {
+        card?.canDrag(at: convert(point, to: nil)) == true ? .openHand : .arrow
     }
 }
 
@@ -397,7 +339,7 @@ final class HoverCard: NSBox {
 
     func setVisible(_ value: Bool) {
         visible = value
-        if !value { dragSurface.endCursorTracking() }
+        if !value { BackgroundCursor.end(dragSurface) }
         updateClock()
     }
 

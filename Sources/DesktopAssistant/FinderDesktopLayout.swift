@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import SwiftUI
 
 struct FinderSnapshot: Codable, Equatable {
@@ -8,6 +9,23 @@ struct FinderSnapshot: Codable, Equatable {
     var text: CGFloat
     var right: Bool
     var topology: [String: CGRect]
+
+    func sameView(as other: Self) -> Bool {
+        topology == other.topology && icon == other.icon && text == other.text && right == other.right
+    }
+
+    func blockers(at point: CGPoint, except key: String) -> [String] {
+        positions.compactMap { id, p in
+            id != key && abs(p.x - point.x) < icon && abs(p.y - point.y) < icon ? id : nil
+        }
+    }
+}
+
+private struct FinderMove {
+    let key: String
+    let stamp: DesktopStamp
+    let from: CGPoint
+    let to: CGPoint
 }
 
 struct FinderAnchor: Equatable {
@@ -65,12 +83,45 @@ struct FinderGrid {
         var used = snapshot.positions.filter { snapshot.stamps[$0.key] == nil }.map(\.value)
         let d = snapshot.icon
         for p in positions.values {
-            guard bounds.contains(where: { $0.insetBy(dx: d / 2, dy: d / 2).contains(p) }),
+            guard p.x.rounded() == p.x, p.y.rounded() == p.y,
+                bounds.contains(where: { $0.insetBy(dx: d / 2, dy: d / 2).contains(p) }),
                 used.allSatisfy({ abs($0.x - p.x) >= d || abs($0.y - p.y) >= d })
             else { return false }
             used.append(p)
         }
         return true
+    }
+
+    // Final targets are disjoint. Each current occupant must leave before its slot can be used.
+    fileprivate static func moves(_ targets: [String: CGPoint], from snapshot: FinderSnapshot) throws -> [FinderMove] {
+        guard check(targets, in: snapshot, bounds: Array(snapshot.topology.values)) else {
+            throw DesktopError("图标位置不完整或相互重叠")
+        }
+        var ready: [FinderMove] = []
+        var waiting: [String: [FinderMove]] = [:]
+        var remaining: [String: Int] = [:]
+        for key in targets.keys.sorted() {
+            guard let stamp = snapshot.stamps[key], let from = snapshot.positions[key], let to = targets[key] else {
+                throw DesktopError("图标清单不一致")
+            }
+            guard from != to else { continue }
+            let step = FinderMove(key: key, stamp: stamp, from: from, to: to)
+            let blockers = snapshot.blockers(at: to, except: key)
+            remaining[key] = blockers.count
+            if blockers.isEmpty { ready.append(step) }
+            for id in blockers { waiting[id, default: []].append(step) }
+        }
+        var index = 0
+        while index < ready.count {
+            for step in waiting[ready[index].key] ?? [] {
+                remaining[step.key]? -= 1
+                if remaining[step.key] == 0 { ready.append(step) }
+            }
+            index += 1
+        }
+        guard ready.count == remaining.count else { throw DesktopError("图标位置互相占用，无法安全移动。请先腾出空位。") }
+        guard !ready.isEmpty else { throw DesktopError("图标已在目标位置") }
+        return ready
     }
 }
 
@@ -130,7 +181,9 @@ struct FinderDesktopLayout {
                 positions[key] == nil
             else { throw DesktopError("访达项目有变化，请重新预览") }
             positions[key] = CGPoint(x: Int(x), y: Int(y))
-            if url.deletingLastPathComponent().standardizedFileURL.path == URL.desktopDirectory.standardizedFileURL.path {
+            if !DesktopIndex.isFinderRecord(url.lastPathComponent),
+                url.deletingLastPathComponent().standardizedFileURL.path == URL.desktopDirectory.standardizedFileURL.path
+            {
                 stamps[key] = try DesktopStamp(url)
             }
         }
@@ -161,80 +214,90 @@ struct FinderDesktopLayout {
             end timeout
             """
     }
-    func move(_ key: String, stamp: DesktopStamp, from: CGPoint, to: CGPoint) throws {
+    private func move(_ key: String, stamp: DesktopStamp, from: CGPoint, to: CGPoint) throws {
         if let moveOverride { try moveOverride(key, from, to); return }
-        guard let url = URL(string: key), try DesktopStamp(url) == stamp else { throw DesktopError("桌面项目已更换") }
+        guard readOverride == nil, let url = URL(string: key), try DesktopStamp(url) == stamp else {
+            throw DesktopError("桌面项目已更换")
+        }
         let result = try run(Self.script(key: key, from: from, to: to))
         guard result.numberOfItems == 2, result.atIndex(1)?.int32Value == Int32(to.x),
             result.atIndex(2)?.int32Value == Int32(to.y)
         else { throw DesktopError("访达未接受目标位置，已停止") }
     }
 
-    func apply(_ changes: [String: CGPoint], from snapshot: FinderSnapshot, trial: Bool) async throws {
-        guard try read() == snapshot else { throw DesktopError("桌面已变化，请重新预览") }
-        var changed: [String: CGPoint] = [:]
-        let area = Array(snapshot.topology.values)
-        guard FinderGrid.check(changes, in: snapshot, bounds: area) else { throw DesktopError("图标位置不完整或相互重叠") }
-        var ordered = changes.keys.sorted().filter { changes[$0] != snapshot.positions[$0] }
-        if trial,
-            let first = ordered.firstIndex(where: { id in
-                guard let p = changes[id] else { return false }
-                return snapshot.positions.allSatisfy {
-                    $0.key == id || abs($0.value.x - p.x) >= snapshot.icon || abs($0.value.y - p.y) >= snapshot.icon
-                }
-            })
-        {
-            ordered.swapAt(0, first)
-        }
-        guard !ordered.isEmpty else { throw DesktopError("图标已在目标位置") }
-        if lastSnapshot == recovery {
-            let preserved = directory.appendingPathComponent("finder-interrupted-" + UUID().uuidString + ".json")
-            try FileManager.default.copyItem(at: recovery, to: preserved)
-            let interrupted = try JSONDecoder().decode(FinderSnapshot.self, from: Data(contentsOf: recovery))
-            try AppDataFile.write(interrupted, to: backup)
-        }
-        try AppDataFile.write(snapshot, to: recovery)
-        if !trial { try AppDataFile.write(snapshot, to: backup) }
+    enum Action: String { case arrange, restore }
+
+    func apply(_ changes: [String: CGPoint], from snapshot: FinderSnapshot, action: Action) async throws {
+        let log = DesktopAssistantController.log
+        log.notice("Finder layout started: \(action.rawValue, privacy: .public)")
+        var stage = "plan"
+        var completed: [FinderMove] = []
+        var pending = false
+        var preserved: URL?
         do {
-            for key in ordered {
-                if readOverride == nil {
-                    for screen in NSScreen.screens {
-                        guard snapshot.topology[DesktopDisplay.id(screen)] == Self.coordinates(screen.visibleFrame),
-                            snapshot.topology.count == NSScreen.screens.count
-                        else { throw DesktopError("显示器已变化") }
-                    }
-                }
-                guard let stamp = snapshot.stamps[key], let from = snapshot.positions[key], let to = changes[key] else {
-                    throw DesktopError("图标清单不一致")
-                }
-                changed[key] = to
-                try move(key, stamp: stamp, from: from, to: to)
-                if trial { break }
+            let steps = try FinderGrid.moves(changes, from: snapshot)
+            stage = "preview-changed"
+            guard try read() == snapshot else { throw DesktopError("桌面已变化，请重新预览") }
+            stage = "backup"
+            if lastSnapshot == recovery {
+                let url = directory.appendingPathComponent("finder-interrupted-" + UUID().uuidString + ".json")
+                try FileManager.default.copyItem(at: recovery, to: url)
+                preserved = url
+            }
+            // Keep the previous undo point until the new layout has passed verification.
+            let original = try AppDataFile.write(snapshot, to: recovery)
+            pending = true
+            var expected = snapshot
+            for step in steps {
+                stage = "move"
+                try move(step.key, stamp: step.stamp, from: step.from, to: step.to)
+                completed.append(step)
+                expected.positions[step.key] = step.to
                 await Task.yield()
+                stage = "read-back"
+                let actual = try read()
+                stage = "display-or-style-changed"
+                guard actual.sameView(as: expected) else { throw DesktopError("显示器或访达显示设置已变化") }
+                stage = "items-or-coordinates-changed"
+                guard actual == expected else { throw DesktopError("桌面项目或图标位置已变化，已停止") }
             }
-            let actual = try read()
-            guard actual.stamps == snapshot.stamps, actual.topology == snapshot.topology,
-                changed.allSatisfy({ actual.positions[$0.key] == $0.value })
-            else { throw DesktopError("图标位置核验未通过") }
-            if trial {
-                for (key, to) in changed { try move(key, stamp: snapshot.stamps[key]!, from: to, to: snapshot.positions[key]!) }
-                guard try read() == snapshot else { throw DesktopError("试排还原未通过") }
-            }
+            stage = "save"
+            try original.write(to: backup, options: .atomic)
             try FileManager.default.removeItem(at: recovery)
+            log.notice("Finder layout verified: \(action.rawValue, privacy: .public), writes=\(completed.count)")
         } catch {
-            if let actual = try? read() {
-                for (key, to) in changed where actual.positions[key] == to && actual.stamps[key] == snapshot.stamps[key] {
-                    try? move(key, stamp: snapshot.stamps[key]!, from: to, to: snapshot.positions[key]!)
-                }
+            log.error(
+                "Finder layout failed: \(action.rawValue, privacy: .public), stage=\(stage, privacy: .public), confirmed=\(completed.count)")
+            guard pending else { throw error }
+            guard rollback(completed, to: snapshot) else {
+                throw DesktopError("未能完全还原，已保留原位置记录。请检查桌面并使用“恢复上次原生布局”。")
             }
-            if (try? read()) == snapshot {
-                try? FileManager.default.removeItem(at: recovery)
+            if let preserved {
+                try Data(contentsOf: preserved).write(to: recovery, options: .atomic)
             } else {
-                _ = try? AppDataFile.write(snapshot, to: backup)
-                throw DesktopError("未能完全还原，请检查桌面并使用“恢复上次原生布局”。")
+                try FileManager.default.removeItem(at: recovery)
             }
             throw error
         }
+    }
+
+    private func rollback(_ completed: [FinderMove], to snapshot: FinderSnapshot) -> Bool {
+        let log = DesktopAssistantController.log
+        var reverted = 0
+        // Reverse the dependencies. Never infer ownership from a failed or timed-out write.
+        for step in completed.reversed() {
+            guard let live = try? read(), live.sameView(as: snapshot) else { break }
+            guard live.stamps[step.key] == step.stamp, live.positions[step.key] == step.to,
+                live.blockers(at: step.from, except: step.key).isEmpty
+            else { continue }
+            do {
+                try move(step.key, stamp: step.stamp, from: step.to, to: step.from)
+                reverted += 1
+            } catch { break }
+        }
+        let restored = (try? read()) == snapshot
+        log.notice("Finder layout rollback: verified=\(restored), writes=\(reverted)")
+        return restored
     }
 }
 
@@ -279,27 +342,32 @@ extension DesktopAssistantController {
     func previewFinder(restore: Bool) {
         guard writable, let screen = DesktopDisplay.target(settings.display) else { return }
         do {
-            let snapshot = try finder.read()
-            let anchors = restore ? [] : try finderAnchors(snapshot, screen: screen)
-            let grid = FinderGrid(
-                area: FinderDesktopLayout.coordinates(screen.visibleFrame), snapshot: snapshot, anchors: anchors)
-            var saved: [String: CGPoint]?
-            if restore {
-                let old = try JSONDecoder().decode(FinderSnapshot.self, from: Data(contentsOf: finder.lastSnapshot))
-                guard old.stamps == snapshot.stamps && old.topology == snapshot.topology else {
-                    throw DesktopError("桌面项目或屏幕与备份不一致，已停止恢复")
-                }
-                saved = old.positions.filter { old.stamps[$0.key] != nil }
-            }
-            let view = FinderPreview(owner: self, screen: screen, grid: grid, saved: saved)
-            let window = NSWindow(contentViewController: NSHostingController(rootView: view))
-            window.title = restore ? "恢复上次原生布局" : "整理原生桌面"
-            window.styleMask = [.titled, .closable]
-            window.isReleasedWhenClosed = false
+            let window = try makeFinderPreview(restore: restore, screen: screen)
             finderWindow?.close()
             finderWindow = window
             WindowPresentation.shared.show(window, centeredOn: screen)
         } catch { report(error) }
+    }
+
+    func makeFinderPreview(restore: Bool, screen: NSScreen) throws -> NSWindow {
+        let snapshot = try finder.read()
+        let anchors = restore ? [] : try finderAnchors(snapshot, screen: screen)
+        let grid = FinderGrid(
+            area: FinderDesktopLayout.coordinates(screen.visibleFrame), snapshot: snapshot, anchors: anchors)
+        var saved: [String: CGPoint]?
+        if restore {
+            let old = try JSONDecoder().decode(FinderSnapshot.self, from: Data(contentsOf: finder.lastSnapshot))
+            guard old.stamps == snapshot.stamps && old.sameView(as: snapshot) else {
+                throw DesktopError("桌面项目、屏幕或显示设置与备份不一致，已停止恢复")
+            }
+            saved = old.positions.filter { old.stamps[$0.key] != nil }
+        }
+        let view = FinderPreview(owner: self, screen: screen, grid: grid, saved: saved)
+        let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+        window.title = restore ? "恢复上次原生布局" : "整理原生桌面"
+        window.styleMask = [.titled, .closable]
+        window.isReleasedWhenClosed = false
+        return window
     }
 }
 
@@ -311,7 +379,6 @@ private struct FinderPreview: View {
     @State private var horizontal = 230.0
     @State private var vertical = 16.0
     @State private var margin = 22.0
-    @State private var verified = false
     @State private var busy = false
     @State private var note = ""
     var body: some View {
@@ -352,11 +419,12 @@ private struct FinderPreview: View {
                 control("整体边距", $margin, 8...60)
             }
             Text(!allowed ? "有图标放不下或位置重叠，请调整间距。" : (plan.crowded.isEmpty ? "灰色为保留位置的磁盘。仅调整图标位置。" : "橙色为长文件名，显示时可能挤在一起。"))
-            Text(note.isEmpty ? "试排会移动一个图标并立即还原。核验通过后可应用全部位置。" : note).font(.callout).foregroundStyle(.secondary)
+            Text(note.isEmpty ? "预览不会移动图标。点击「应用」后会先备份原位置，再逐个移动并核验。" : note).font(.callout).foregroundStyle(.secondary)
             HStack {
                 Spacer()
                 Button("取消") { owner.finderWindow?.close() }
-                Button(verified ? "应用" : "试排并还原一个图标") {
+                Button("应用") {
+                    guard !busy else { return }
                     busy = true
                     Task { await commit(plan.targets) }
                 }.disabled(!allowed)
@@ -369,7 +437,7 @@ private struct FinderPreview: View {
             Text(title); Slider(value: value, in: range, step: 2); Text("\(Int(value.wrappedValue)) pt").frame(width: 56)
         }
         .onChange(of: value.wrappedValue) {
-            verified = false; note = ""
+            note = ""
         }
     }
     func commit(_ changes: [String: CGPoint]) async {
@@ -384,12 +452,13 @@ private struct FinderPreview: View {
             owner.busy = true
             owner.invalidateRead()
             defer { owner.busy = false; owner.refresh() }
-            try await owner.finder.apply(changes, from: grid.snapshot, trial: !verified)
-            if verified {
-                owner.finderWindow?.close(); owner.feedback("已核验访达图标位置")
-            } else {
-                verified = true; note = "试排与还原核验通过。"
-            }
-        } catch { verified = false; note = error.localizedDescription }
+            note = "正在逐个移动并核验图标，请勿更改桌面或切换显示器。"
+            let close = owner.finderWindow?.standardWindowButton(.closeButton)
+            close?.isEnabled = false
+            defer { close?.isEnabled = true }
+            try await owner.finder.apply(changes, from: grid.snapshot, action: saved == nil ? .arrange : .restore)
+            owner.finderWindow?.close()
+            owner.feedback("已核验访达图标位置")
+        } catch { note = error.localizedDescription }
     }
 }

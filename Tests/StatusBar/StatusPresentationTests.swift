@@ -200,6 +200,114 @@ final class StatusPresentationTests: XCTestCase {
     }
 
     @MainActor
+    func testHiddenMenuBarRequiresFreshDwellAfterReveal() throws {
+        let screen = try XCTUnwrap(NSScreen.screens.first)
+        let rect = CGRect(x: 10, y: 12, width: 48, height: 24)
+        let point = CGPoint(x: 22, y: 16)
+        var sample = StatusHover.Sample.revealing
+        var shown: [StatusModule] = []
+        let monitor = StatusHover(resolve: { _ in sample }, present: { shown.append($0.module) })
+        defer { monitor.cancel() }
+        func check(_ time: Double, moved: Bool = false) { monitor.sample(at: point, moved: moved, now: time) }
+        check(0, moved: true)
+        check(0.3)
+        sample = .visible(.init(module: .network, anchor: rect, screen: screen))
+        check(0.4)
+        check(0.55)
+        XCTAssertTrue(shown.isEmpty)
+        sample = .revealing
+        check(0.57)
+        sample = .visible(.init(module: .network, anchor: rect, screen: screen))
+        check(0.8)
+        check(0.91)
+        XCTAssertTrue(shown.isEmpty)
+        check(0.97)
+        XCTAssertEqual(shown, [.network])
+
+        check(1, moved: true)
+        sample = .visible(.init(module: .system, anchor: rect, screen: screen))
+        check(1.17)
+        XCTAssertEqual(shown, [.network])
+        check(1.35)
+        XCTAssertEqual(shown, [.network, .system])
+        sample = .revealing
+        check(2, moved: true)
+        check(3.3)
+        sample = .visible(.init(module: .network, anchor: rect, screen: screen))
+        check(3.4)
+        check(3.7)
+        XCTAssertEqual(shown, [.network, .system])
+    }
+
+    @MainActor
+    func testHoverResolvesOnlyLocalProxyAndIncludesDisplayTop() {
+        let display = CGRect(x: -100, y: 200, width: 400, height: 600)
+        let top = CGPoint(x: 0, y: 800)
+        XCTAssertTrue(StatusHover.contains(top, on: display))
+        XCTAssertFalse(StatusHover.contains(top, on: display.offsetBy(dx: 0, dy: 600)))
+        XCTAssertFalse(StatusHover.contains(.init(x: 300, y: 790), on: display))
+        let proxy = Int(UInt32.max) + 1
+        func resolve(_ local: Int?, front: Int = 0) -> Int {
+            StatusHover.frontWindow(localButton: local) { $0 == 0 ? front : 37 }
+        }
+        XCTAssertEqual(resolve(proxy), 37)
+        XCTAssertEqual(resolve(proxy, front: 23), 23)
+        XCTAssertEqual(resolve(proxy, front: -1), -1)
+        XCTAssertEqual(resolve(nil), 0)
+        XCTAssertEqual(resolve(21), 0)
+        XCTAssertEqual(StatusHover.frontWindow(localButton: proxy) { _ in 0 }, 0)
+    }
+
+    @MainActor
+    func testMenuBarHitOnOffsetDisplayRejectsSlidingAndWrongScreenWindows() {
+        let external = CGRect(x: -1920, y: 300, width: 1920, height: 1080)
+        let bar = CGRect(x: -1920, y: -300, width: 1920, height: 24)
+        func matches(_ bounds: CGRect, _ y: CGFloat = 1370, layer: CGWindowLevelKey = .mainMenuWindow,
+                     onScreen: Bool = true, alpha: Double = 1) -> Bool {
+            let info: [String: Any] = [
+                kCGWindowBounds as String: bounds.dictionaryRepresentation,
+                kCGWindowLayer as String: Int(CGWindowLevelForKey(layer)),
+                kCGWindowAlpha as String: alpha, kCGWindowIsOnscreen as String: onScreen
+            ]
+            return StatusHover.matchesMenuBar(info, at: .init(x: -220, y: y), screen: external, primaryTop: 1080)
+        }
+        XCTAssertTrue(matches(bar))
+        XCTAssertTrue(matches(bar, external.maxY))
+        XCTAssertFalse(matches(bar, layer: .normalWindow))
+        XCTAssertFalse(matches(bar, onScreen: false))
+        XCTAssertFalse(matches(bar, alpha: 0))
+        XCTAssertFalse(matches(bar.offsetBy(dx: 0, dy: -8)))
+        XCTAssertFalse(matches(bar.offsetBy(dx: 1920, dy: 300)))
+        XCTAssertFalse(matches(bar, 1330))
+        XCTAssertFalse(matches(bar.insetBy(dx: 30, dy: 0)))
+    }
+
+    @MainActor
+    func testMenuBarAgentNeedsVisibleSystemBarBelowIt() {
+        let screen = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let bounds = CGRect(x: 0, y: 0, width: 1920, height: 24)
+        let bar: [String: Any] = [
+            kCGWindowLayer as String: Int(CGWindowLevelForKey(.mainMenuWindow)),
+            kCGWindowBounds as String: bounds.dictionaryRepresentation,
+            kCGWindowIsOnscreen as String: true, kCGWindowAlpha as String: 1.0
+        ]
+        var front = bar
+        front[kCGWindowLayer as String] = Int(CGWindowLevelForKey(.statusWindow))
+        front[kCGWindowOwnerPID as String] = pid_t(12)
+        func matches(_ underlying: [String: Any]?, owner: String = "com.apple.MenuBarAgent") -> Bool {
+            StatusHover.matchesMenuBar(front, at: .init(x: 1700, y: 1070), screen: screen, primaryTop: 1080,
+                                       owner: { _ in owner }, below: { underlying })
+        }
+        XCTAssertTrue(matches(bar))
+        XCTAssertFalse(matches(bar, owner: "test.overlay"))
+        XCTAssertFalse(matches(nil))
+        XCTAssertFalse(matches(front))
+        var hidden = bar
+        hidden[kCGWindowIsOnscreen as String] = false
+        XCTAssertFalse(matches(hidden))
+    }
+
+    @MainActor
     func testHoverDwellRequiresPointerToRemainOverNetwork() async throws {
         let screen = try XCTUnwrap(NSScreen.screens.first)
         let entry = StatusEntry()
@@ -209,7 +317,11 @@ final class StatusPresentationTests: XCTestCase {
         let anchor = NSRect(x: screen.frame.midX, y: screen.visibleFrame.maxY, width: 40, height: 24)
         let inside = NSPoint(x: anchor.midX, y: anchor.midY)
         var pointer = inside
-        func schedule() { hover.schedulePresentation(under: anchor, within: screen.visibleFrame, pointerLocation: { pointer }) }
+        let monitor = StatusHover(pointerLocation: { pointer }, resolve: { p in
+            anchor.contains(p) ? .visible(.init(module: .network, anchor: anchor, screen: screen)) : .outside
+        }, present: { hover.presentPreview($0) })
+        defer { monitor.cancel() }
+        func schedule() { monitor.sample(at: pointer, moved: true) }
         func visiblePanel() -> NSWindow? { NSApp.windows.first { $0.title == "网络状况" && $0.isVisible } }
 
         schedule()
@@ -221,6 +333,7 @@ final class StatusPresentationTests: XCTestCase {
         pointer = inside
         schedule()
         hover.setMenuOpen(true)
+        monitor.cancel()
         hover.setMenuOpen(false)
         try await Task.sleep(for: .milliseconds(240))
         XCTAssertNil(visiblePanel())
@@ -249,7 +362,7 @@ final class StatusPresentationTests: XCTestCase {
             panel.update(.init(rows: [site]))
             shell.start()
             if clickOpened { shell.click(under: anchor, on: screen) }
-            else { shell.show(under: anchor, within: screen.visibleFrame) }
+            else { shell.show(under: anchor, on: screen) }
             let window = try XCTUnwrap(NSApp.windows.first { $0.title == "网络状况" && $0.isVisible } as? StatusPanelWindow)
             if pinned { window.togglePinned?() }
             let card = try XCTUnwrap(window.contentView)
@@ -305,7 +418,7 @@ final class StatusPresentationTests: XCTestCase {
         let row = ConnectivityState.Row(id: "site", name: "测试服务", enabled: true)
         network.update(.init(rows: [row]))
         let key = NSApp.keyWindow
-        hover.show(under: anchor, within: screen.visibleFrame)
+        hover.show(under: anchor, on: screen)
         let panel = try XCTUnwrap(NSApp.windows.first { $0.title == "网络状况" && $0.isVisible })
         let card = try XCTUnwrap(panel.contentView as? HoverCard)
         let pin = try XCTUnwrap(view(card) { (button: NSButton) in button.toolTip == "固定在最前" })

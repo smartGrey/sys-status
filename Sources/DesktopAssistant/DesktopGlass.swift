@@ -97,7 +97,7 @@ final class DesktopGlassPlane: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         tone.setFill()
-        for path in shapes where path.bounds.intersects(dirtyRect) { path.fill() }
+        for path in shapes where !path.isEmpty && path.bounds.intersects(dirtyRect) { path.fill() }
     }
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

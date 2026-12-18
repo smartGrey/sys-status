@@ -37,10 +37,19 @@ extension DesktopBoard {
     }
     func startEdgeScroll() {
         guard edgeTimer == nil else { return }
-        let timer = Timer(timeInterval: 1 / 30.0, repeats: true) { [weak self] t in
+        let rate = marquee != nil && !quick ? 60.0 : 30.0
+        let timer = Timer(timeInterval: 1 / rate, repeats: true) { [weak self] t in
             if self == nil { t.invalidate(); return }
             MainActor.assumeIsolated { [weak self] in
                 guard let self, lockedDrop == nil, pendingDrop == nil, let p = dragPoint else { return }
+                if marquee != nil {
+                    guard NSEvent.pressedMouseButtons & 1 != 0 else {
+                        resetPointer()
+                        return
+                    }
+                    advanceMarquee(at: ProcessInfo.processInfo.systemUptime)
+                    return
+                }
                 guard boardBounds.contains(p) else { return }
                 func step(_ y: CGFloat, _ minY: CGFloat, _ maxY: CGFloat) -> CGFloat {
                     min(0, y - minY - 22) * 0.45 + max(0, 22 - maxY + y) * 0.45

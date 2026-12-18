@@ -127,6 +127,15 @@ final class LocalUpdateTests: XCTestCase {
         XCTAssertEqual(row.toolTip, package.path)
     }
 
+    func testLocalUpdateLaunchArgumentsAreExplicitAndBoundToWorkspace() {
+        let workspace = UpdateWorkspace(destination: URL(fileURLWithPath: "/Applications/Test.app"), id: UUID())
+        let arguments = ["Test"] + workspace.launchArguments
+        XCTAssertEqual(UpdateWorkspace.launchedUpdate(in: arguments), workspace.id)
+        XCTAssertNil(UpdateWorkspace.launchedUpdate(in: Array(arguments.dropLast())))
+        XCTAssertNil(UpdateWorkspace.launchedUpdate(in: ["Test", workspace.id.uuidString]))
+        XCTAssertNil(UpdateWorkspace.launchedUpdate(in: Array(arguments.dropLast()) + ["bad"]))
+    }
+
     @MainActor func testInstallOpensNewBundleAtOriginalPathAndCleansStaging() async throws {
         let workspace = try makeWorkspace()
         try await workspace.install { url in

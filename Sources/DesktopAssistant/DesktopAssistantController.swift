@@ -1,9 +1,11 @@
 import AppKit
 import Combine
 import Darwin
+import OSLog
 
 @MainActor
 final class DesktopAssistantController: NSObject {
+    static let log = Logger(subsystem: "com.smartgrey.netrate", category: "DesktopAssistant")
     let store: DesktopStore
     let root: URL
     let operations: DesktopFileOperations
@@ -60,9 +62,14 @@ final class DesktopAssistantController: NSObject {
         return item
     }()
 
-    init(url: URL, root: URL = .desktopDirectory, presentDesktop: Bool = true) {
+    let report: @MainActor (Error) -> Void
+
+    init(url: URL, root: URL = .desktopDirectory, presentDesktop: Bool = true,
+         report: @escaping @MainActor (Error) -> Void) {
+        self.report = report
         store = .init(url: url)
-        operations = .init(journal: url.deletingLastPathComponent().appendingPathComponent("desktop-operation.json"))
+        operations = .init(journal: url.deletingLastPathComponent().appendingPathComponent("desktop-operation.json"),
+                           desktopRoot: root)
         self.root = root
         capture = presentDesktop
         super.init()
@@ -162,6 +169,7 @@ final class DesktopAssistantController: NSObject {
     private func suspend() {
         hoverPreview.reset()
         displayChange?.cancel()
+        deferredScreenUpdate = false
         wallpaperSession = UUID()
         surface?.board.cancelTransient()
         finderWindow?.close()
@@ -376,9 +384,29 @@ final class DesktopAssistantController: NSObject {
         return true
     }
 
-    func screensChanged() {
+    private var deferredScreenUpdate = false
+
+    func finishMarquee() {
+        guard deferredScreenUpdate else { return }
+        deferredScreenUpdate = false
+        updateScreen()
+    }
+
+    func screensChanged(spaceChanged: Bool = false) {
         guard settings.enabled, awake else { return }
+        surface?.board.wallpaper.reset()
+        Self.log.notice("Display configuration changed, screens=\(NSScreen.screens.count)")
         displayChange?.cancel()
+        deferredScreenUpdate = false
+        if quickBoard?.marqueeSession != nil { quickBoard?.resetPointer() }
+        if let surface, surface.board.marqueeSession != nil {
+            if !spaceChanged, let screen = DesktopDisplay.target(settings.display), surface.sameDisplayGeometry(screen) {
+                // Menu bar and Dock animations can change visibleFrame mid-drag.
+                deferredScreenUpdate = true
+                return
+            }
+            surface.board.resetPointer()
+        }
         displayChange = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(130))
             guard !Task.isCancelled else { return }
@@ -394,6 +422,10 @@ final class DesktopAssistantController: NSObject {
             return
         }
         if let surface {
+            if surface.board.marqueeSession != nil, surface.sameDisplayGeometry(screen) {
+                deferredScreenUpdate = true
+                return
+            }
             surface.configure(screen)
             if !revealed && !surface.isVisible {
                 surface.orderFrontRegardless()
@@ -429,7 +461,7 @@ final class DesktopAssistantController: NSObject {
     }
 
     func feedback(_ message: String) { OperationFeedback.menu.show(message) }
-    func report(_ error: Error) {
+    static func presentError(_ error: Error) {
         DispatchQueue.main.async {
             let alert = NSAlert(error: error)
             WindowPresentation.shared.alert(alert)
