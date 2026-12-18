@@ -109,7 +109,7 @@ final class SystemSleepMenu {
         guard item.isEnabled, requested != (item.state == .on) else { return }
         let feedback = OperationFeedback.menu
         switching = true
-        item.title = "禁用系统睡眠（正在切换…）"
+        item.title = "禁用系统睡眠（正在切换）"
         item.isEnabled = false
         Task {
             var communicationError: SleepCommunicationError?

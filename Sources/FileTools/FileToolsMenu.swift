@@ -171,7 +171,7 @@ final class FileToolsMenu: NSObject, NSWindowDelegate {
                 guard let selected = await select(tool, directory, parent, screen) else { return }
                 url = selected
             }
-            item?.title = tool == .count ? "正在统计文本行数…" : "正在清理 Mac 附加文件…"
+            item?.title = tool == .count ? "正在统计文本行数" : "正在清理 Mac 附加文件"
             let entries = favorites.entries
             let (message, matched) = await Task.detached(priority: .utility) {
                 let message = tool.run(at: url)

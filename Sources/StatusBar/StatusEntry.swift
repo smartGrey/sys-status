@@ -9,6 +9,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
     private var usesNativeHighlight = false
     private var hearing: HearingPresentation?
     private var systemFace: SystemStatusFace?
+    private var desktopIcon: NSImage?
     private var systemImage: NSImage?
     private var hearingImage: NSImage?
     private var appearanceObservation: NSKeyValueObservation?
@@ -45,13 +46,14 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         item.button?.setAccessibilityLabel(StatusModule.network.title)
     }
 
-    var isSplit: Bool { watch != nil || hearing != nil || systemFace != nil }
+    var isSplit: Bool { watch != nil || hearing != nil || systemFace != nil || desktopIcon != nil }
     private var layout: StatusStripLayout {
         var widths: [Region: CGFloat] = [:]
         if networkEnabled { widths[.network] = face.width }
         widths[.hearing] = hearing.map { _ in StatusIconState.size.width }
         widths[.stopwatch] = watchWidth
         widths[.system] = systemFace?.width
+        widths[.desktop] = desktopIcon?.size.width
         return StatusStripLayout(order: moduleOrder, widths: widths)
     }
     private var totalWidth: CGFloat { layout.width }
@@ -63,6 +65,30 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         moduleOrder = next
         item.length = totalWidth
         configureInput()
+        draw()
+        updateAccessibility()
+        layoutChanged()
+    }
+
+    static func desktopGlyph() -> NSImage {
+        NSImage(size: NSSize(width: 18, height: 15), flipped: false) { rect in
+            NSColor.labelColor.withAlphaComponent(1).setFill()
+            for box in [NSRect(x: 0, y: 0, width: 9, height: 7),
+                        NSRect(x: 0, y: 9, width: 9, height: 6),
+                        NSRect(x: 11, y: 0, width: 7, height: 15)] {
+                NSBezierPath(roundedRect: box, xRadius: 1.6, yRadius: 1.6).fill()
+            }
+            return true
+        }
+    }
+
+    func updateDesktop(_ enabled: Bool) {
+        guard !removed, enabled != (desktopIcon != nil) else { return }
+        desktopIcon = enabled ? Self.desktopGlyph() : nil
+        observeHearingAppearance()
+        item.length = totalWidth
+        configureInput()
+        onModulesChanged?()
         draw()
         updateAccessibility()
         layoutChanged()
@@ -150,7 +176,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         let center = NSWorkspace.shared.notificationCenter
         appearanceObservation = nil
         if let contrastObservation { center.removeObserver(contrastObservation); self.contrastObservation = nil }
-        guard hearing != nil else { return }
+        guard hearing != nil || desktopIcon != nil else { return }
         hearingAppearance = NSApp.effectiveAppearance.name
         increasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
@@ -163,14 +189,15 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
     }
 
     private func refreshHearingAppearance() {
-        guard let hearing else { return }
+        guard hearing != nil || desktopIcon != nil else { return }
         let name = NSApp.effectiveAppearance.name
         let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         // Replica drawing can notify repeatedly without an actual appearance change.
         guard name != hearingAppearance || contrast != increasedContrast else { return }
         hearingAppearance = name
         increasedContrast = contrast
-        hearingImage = hearing.icon.image()
+        hearingImage = hearing?.icon.image()
+        if desktopIcon != nil { desktopIcon = Self.desktopGlyph() }
         draw()
     }
 
@@ -225,6 +252,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         var images: [Region: NSImage] = [:]
         images[.network] = face.renderedImage
         images[.system] = systemImage
+        images[.desktop] = desktopIcon
         images[.hearing] = hearingImage
         images[.stopwatch] = watchImage
         let native = usesNativeHighlight
@@ -297,6 +325,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
             case .hearing: "打开环境音面板"
             case .stopwatch: "打开秒表面板"
             case .system: "打开系统状态"
+            case .desktop: "打开桌面助手"
             }
             return NSAccessibilityCustomAction(name: name) { [weak self] in
                 guard let self, let (frame, screen) = location(at: nil) else { return false }
@@ -323,6 +352,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
             case .network: face.accessibilityValue
             case .stopwatch: watch.map { "StopWatch，" + $0.accessibilityValue }
             case .system: systemFace?.spoken
+            case .desktop: "桌面助手"
             }
         }
         button.setAccessibilityValue(parts.joined(separator: "。"))

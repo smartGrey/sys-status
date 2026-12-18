@@ -50,7 +50,7 @@ final class HearingController: NSObject {
         if let stopping {
             let token = UUID()
             pendingActivation = token
-            menuItem.title = "监听环境音（正在开启…）"
+            menuItem.title = "监听环境音（正在开启）"
             menuItem.isEnabled = false
             menuItem.refreshRow()
             Task.detached { [weak self] in

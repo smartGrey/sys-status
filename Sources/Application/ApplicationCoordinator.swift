@@ -6,6 +6,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
     let stopwatch: StopwatchController
     private let preferences: StatusPreferences
     let systemStatus: SystemStatusController
+    private let desktop: DesktopAssistantController
     private let hearing: HearingController
     private let networkPanel = NetworkPanel()
     private var panels: [StatusEntry.Region: StatusPanelShell] = [:]
@@ -42,6 +43,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
     init(dataDirectory: URL = AppDataFile.directory, defaults: UserDefaults = .standard) {
         localUpdates = LocalUpdateMenu(historyFile: AppDataFile.recentUpdates.url(in: dataDirectory))
         fileTools = FileToolsMenu(favoritesFile: AppDataFile.lineCountFavorites.url(in: dataDirectory))
+        desktop = DesktopAssistantController(url: AppDataFile.desktop.url(in: dataDirectory))
         preferences = StatusPreferences(url: AppDataFile.preferences.url(in: dataDirectory))
         systemStatus = SystemStatusController(url: AppDataFile.systemStatus.url(in: dataDirectory), audioDevices: audioDevices)
         probes = ProbeController(store: ProbeConfigurationStore(url: AppDataFile.probes.url(in: dataDirectory), defaults: defaults))
@@ -81,7 +83,8 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
             }
         }
         let switches: [StatusModule: NSMenuItem] = [.network: probes.menuItem, .hearing: hearing.menuItem,
-                                                    .stopwatch: stopwatch.menuItem, .system: systemStatus.menuItem]
+                                                    .stopwatch: stopwatch.menuItem, .system: systemStatus.menuItem,
+                                                    .desktop: desktop.menuItem]
         for module in preferences.order { if let item = switches[module] { menu.addItem(item) } }
         menu.addItem(.separator())
         menu.addItem(systemSleep.item)
@@ -120,6 +123,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
         stopwatch.restore()
         hearing.restore()
         systemStatus.restore()
+        desktop.restore()
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
         center.addObserver(self, selector: #selector(systemWillPowerOff), name: NSWorkspace.willPowerOffNotification, object: nil)
@@ -148,7 +152,8 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
     private func connectPanels(to entry: StatusEntry) {
         let contents: [(StatusEntry.Region, PanelContent)] = [
             (.network, networkPanel.panelContent), (.stopwatch, stopwatch.panelContent),
-            (.hearing, hearing.panelContent), (.system, systemStatus.panelContent)
+            (.hearing, hearing.panelContent), (.system, systemStatus.panelContent),
+            (.desktop, desktop.panelContent)
         ]
         for (region, content) in contents {
             let shell = StatusPanelShell(item: entry.item, content: content,
@@ -178,6 +183,17 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
             for (other, shell) in self?.panels ?? [:] where other != part { shell.dismissPreview() }
             self?.panels[part]?.click(under: anchor, on: screen)
         }
+        desktop.didUpdate = { [weak entry] enabled in entry?.updateDesktop(enabled) }
+        desktop.keepPanelOpen = { [weak self] in self?.panels[.desktop]?.keepPreviewOpen() }
+        desktop.hidePanel = { [weak self] in self?.panels[.desktop]?.hide() }
+        desktop.openPanel = { [weak self] in
+            guard let self, let panel = panels[.desktop],
+                  let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? .main else { return }
+            if !panel.isPinned { panel.hide() }
+            let point = NSEvent.mouseLocation
+            let anchor = NSRect(x: point.x, y: screen.visibleFrame.maxY, width: 1, height: 1)
+            panel.click(under: anchor, on: screen)
+        }
         systemStatus.didUpdate = { [weak entry] in entry?.updateSystem($0) }
         hearing.didUpdate = { [weak entry] in entry?.updateHearing($0) }
         stopwatch.didUpdate = { [weak entry] in entry?.updateStopwatch($0) }
@@ -185,6 +201,9 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
     }
 
     private func connectShortcuts() {
+        desktop.shortcutConflict = { [weak hearing, weak stopwatch] key in
+            hearing?.usesShortcut(key) == true || stopwatch?.owner(of: key) != nil
+        }
         hearing.shortcutConflict = { [weak stopwatch] key in
             stopwatch?.owner(of: key).map { key.stopwatchLabel + " 已用于秒表" + $0.title }
         }
@@ -207,6 +226,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
         WindowPresentation.shared.startObservingInteractions()
         audioDevices.refresh()
         audioFeedback.resume()
+        desktop.setAwake(true)
         systemStatus.setAwake(true)
         probes.monitor.start()
         for shell in panels.values { shell.start() }
@@ -236,7 +256,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
     }
 
     private func handlePointer(_ event: NSEvent, global: Bool) {
-        guard !networkPanel.ownsSiteMenuEvent(event), !systemStatus.audioMenuTracking.owns(event) else { return }
+        guard !desktop.menuTracking.owns(event), !networkPanel.ownsSiteMenuEvent(event), !systemStatus.audioMenuTracking.owns(event) else { return }
         if global, statusEntry.handlePanelStatusClick(event) { return }
         if statusEntry.handleMenuPointer(event) { return }
         let pointer = NSEvent.mouseLocation
@@ -247,6 +267,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
         samplingActive = false
         WindowPresentation.shared.stopObservingInteractions()
         statusEntry.dismissMainMenu()
+        desktop.setAwake(false)
         systemStatus.setAwake(false)
         for token in [localPointer, globalPointer].compactMap({ $0 }) { NSEvent.removeMonitor(token) }
         localPointer = nil
@@ -279,6 +300,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
 
     @objc private func resetHoverPosition() {
         statusEntry.dismissMainMenu()
+        desktop.screensChanged()
         panels.values.forEach { $0.resetPosition() }
     }
 
@@ -289,10 +311,12 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !isTerminating else { return .terminateLater }
+        if desktop.busy { OperationFeedback.menu.show("桌面文件操作尚未完成"); return .terminateCancel }
         isTerminating = true
         OperationFeedback.deliver = nil
         setAudioFeedback(false)
         toast.hide()
+        desktop.stop()
         statusEntry.removeForExit()
         // Runtime cleanup must not resize or repaint the removed status item.
         systemStatus.didUpdate = nil

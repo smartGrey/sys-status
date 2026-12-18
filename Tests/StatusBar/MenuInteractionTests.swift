@@ -202,7 +202,7 @@ final class MenuInteractionTests: XCTestCase {
         _ = NSApplication.shared
         let menu = NSMenu()
         let submenu = NSMenu()
-        let command = InspectionCountingItem(title: "选择安装包…", action: nil, keyEquivalent: "")
+        let command = InspectionCountingItem(title: "选择安装包", action: nil, keyEquivalent: "")
         submenu.addItem(command)
         menu.addItem(withTitle: "从本地安装包升级", action: nil, keyEquivalent: "").submenu = submenu
         let panel = StatusCommandPanel(menu: menu)

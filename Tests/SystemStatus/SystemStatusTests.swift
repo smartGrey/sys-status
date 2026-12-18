@@ -221,11 +221,11 @@ final class SystemStatusTests: XCTestCase {
         prefs.didChange = { entry.applyOrder($0) }
         prefs.restore()
         XCTAssertEqual(entry.moduleOrder, StatusModule.allCases)
-        prefs.save([.system, .stopwatch, .network, .hearing])
-        XCTAssertEqual(entry.moduleOrder, [.system, .stopwatch, .network, .hearing])
+        prefs.save([.system, .stopwatch, .network, .hearing, .desktop])
+        XCTAssertEqual(entry.moduleOrder, [.system, .stopwatch, .network, .hearing, .desktop])
         prefs.restore()
         XCTAssertEqual(prefs.order, entry.moduleOrder)
-        let widths: [StatusModule: CGFloat] = [.hearing: 16, .network: 34, .stopwatch: 23, .system: 95]
+        let widths: [StatusModule: CGFloat] = [.hearing: 16, .network: 34, .stopwatch: 23, .system: 95, .desktop: 18]
         func verify(_ prefix: [StatusModule], _ rest: [StatusModule]) throws {
             if !prefix.isEmpty {
                 let layout = StatusStripLayout(order: prefix, widths: widths)
@@ -306,7 +306,7 @@ final class SystemStatusTests: XCTestCase {
         try AppDataFile.write(["system", "stopwatch", "network", "hearing"], to: url)
         let prefs = StatusPreferences(url: url)
         prefs.restore()
-        XCTAssertEqual(prefs.order, [.system, .stopwatch, .network, .hearing])
+        XCTAssertEqual(prefs.order, [.system, .stopwatch, .network, .hearing, .desktop])
         XCTAssertFalse(prefs.showAllSites)
         XCTAssertEqual(prefs.networkDisplay, NetworkDisplaySettings())
         let oldDocument = #"{"version":1,"order":["system","stopwatch","network","hearing"],"showAllSites":true}"#

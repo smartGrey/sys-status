@@ -55,7 +55,7 @@ final class WindowPresentation: NSObject {
     }
 
     func raiseOpenWindows(from source: NSWindow? = nil) {
-        guard openWindows.count > 0 else { return }
+        guard !(source is DesktopWindow), openWindows.count > 0 else { return }
         // AppKit lists visible windows in front-to-back order in active Spaces
         // across the displays. Reorder only roots, so their sheets travel with them.
         let numbers = NSWindow.windowNumbers(options: []) ?? []

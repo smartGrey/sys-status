@@ -18,7 +18,7 @@ final class LocalUpdateTests: XCTestCase {
         let menu = LocalUpdateMenu(historyFile: history.file)
         let choices = try XCTUnwrap(menu.item.submenu)
         let choose = try XCTUnwrap(choices.items.first)
-        XCTAssertEqual(choices.items.map(\.title), ["选择安装包…"])
+        XCTAssertEqual(choices.items.map(\.title), ["选择安装包"])
         let sources = (0..<6).map { folder.appending(path: "\($0)/打包/测试.app", directoryHint: .isDirectory) }
         for source in sources { try history.remember(source) }
         try history.remember(sources[2])
@@ -89,7 +89,7 @@ final class LocalUpdateTests: XCTestCase {
         picker.setFrameOrigin(NSPoint(x: picker.frame.minX + 20, y: picker.frame.minY))
         let moved = picker.frame.origin
         let choices = try openSubmenu()
-        let choose = try XCTUnwrap(view(choices) { (button: NSButton) in button.title == "选择安装包…" })
+        let choose = try XCTUnwrap(view(choices) { (button: NSButton) in button.title == "选择安装包" })
         choose.performClick(nil)
         XCTAssertFalse(panel.isVisible)
         try await waitUntil { picker.frame.origin != moved }

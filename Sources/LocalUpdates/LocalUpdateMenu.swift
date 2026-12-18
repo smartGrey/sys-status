@@ -15,7 +15,7 @@ final class LocalUpdateMenu: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         menu.showsStateColumn = false
         item.submenu = menu
-        let choose = menu.addItem(withTitle: "选择安装包…", action: #selector(selectPackage(_:)), keyEquivalent: "")
+        let choose = menu.addItem(withTitle: "选择安装包", action: #selector(selectPackage(_:)), keyEquivalent: "")
         choose.target = self
         menu.delegate = self
         menuNeedsUpdate(menu)
