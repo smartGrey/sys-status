@@ -76,7 +76,13 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
     var columns: [DesktopColumn] = []
     private(set) var handles: [DesktopResizeHandle] = []
     var selection: Set<String> = []
+    // The active end of a selection moves independently of its Shift origin.
     var anchor: String?
+    var selectionGroup: String?
+    var rangeStart: String?
+    var horizontalAim: CGFloat?
+    var selectionRevision = 0
+    var previewDismissed = false
     var scrollStates: [String: DesktopScrollState] = [:]
     var horizontal: CGFloat = 0
     var width: CGFloat = 0
@@ -146,7 +152,6 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
             || scrolling
     }
     var filtering: Bool { !search.stringValue.isEmpty || (!quick && controller?.filtering != nil) }
-    var selectionGroup: String?
     func accessible(_ section: DesktopSection) -> [DesktopItem] {
         if section.group.collapsed { return [] }
         if section.group.id == DesktopGroup.recent && !recentExpanded { return Array(section.entries.prefix(3)) }
@@ -205,6 +210,32 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
         registerForDraggedTypes([.fileURL])
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+        center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        guard let window else { controller?.hoverPreview.cancel(on: self); return }
+        center.addObserver(self, selector: #selector(keyChanged), name: NSWindow.didBecomeKeyNotification, object: window)
+        center.addObserver(self, selector: #selector(keyChanged), name: NSWindow.didResignKeyNotification, object: window)
+    }
+
+    @objc private func keyChanged() {
+        if window?.isKeyWindow == true { refreshSelectionPreview() }
+        else { controller?.hoverPreview.cancel(on: self) }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        DispatchQueue.main.async { [weak self] in self?.refreshSelectionPreview() }
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        controller?.hoverPreview.cancel(on: self)
+        return super.resignFirstResponder()
+    }
 
     func updateSearchAppearance(_ reading: DesktopInk) {
         let dark = reading.dark
@@ -390,6 +421,7 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
             columns.removeAll()
             selection.removeAll()
         }
+        if marqueeSession == nil { resolveFocus() }
         updateVisibleRows()
         if marquee != nil { refreshMarquee() }
         handles = makeResizeHandles()
@@ -479,10 +511,10 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
         }
         if enter {
             window?.makeFirstResponder(self)
-            if let first = sections.first(where: { !$0.group.collapsed && !$0.entries.isEmpty })?.entries.first {
-                selection = [first.id]
-                anchor = first.id
-                needsDisplay = true
+            if let first = sections.first(where: { !accessible($0).isEmpty }) {
+                let row = DesktopRow(section: first, index: 0)
+                selectRow(row)
+                revealSelection(row)
             }
             return true
         }
@@ -616,6 +648,9 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
         if searchDragRect.contains(point) { return .openHand }
         if !search.isHidden, search.searchTextBounds.contains(search.convert(point, from: self)) { return .iBeam }
         if !editor.isHidden, editor.frame.contains(point) { return .iBeam }
+        if let s = section(at: point), s.title.contains(point), clickableTitle(s) {
+            return editableName(s).contains(point) ? .iBeam : .pointingHand
+        }
         return nil
     }
 
@@ -629,7 +664,10 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
         updateHover(NSPoint(x: -1, y: -1))
     }
     override func mouseDown(with event: NSEvent) { pointerDown(event) }
-    override func mouseUp(with event: NSEvent) { pointerUp(event) }
+    override func mouseUp(with event: NSEvent) {
+        pointerUp(event)
+        refreshSelectionPreview()
+    }
     override func mouseDragged(with event: NSEvent) { pointerDragged(event) }
     override func rightMouseDown(with event: NSEvent) { contextMenu(event) }
     override func scrollWheel(with event: NSEvent) { scroll(event) }
@@ -642,13 +680,29 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
     }
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { controller?.hoverPreview.cancel(); return updateDrop(sender) }
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { updateDrop(sender) }
-    override func draggingExited(_ sender: NSDraggingInfo?) { clearDrop() }
+    override func draggingExited(_ sender: NSDraggingInfo?) { clearDrop(); refreshSelectionPreview() }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { commitDrop(sender) }
-    override func draggingEnded(_ sender: NSDraggingInfo) { clearDrop() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { clearDrop(); refreshSelectionPreview() }
 
     override func draw(_ dirtyRect: NSRect) { paint(dirtyRect) }
     override func resetCursorRects() {
         super.resetCursorRects()
+        for s in sections where clickableTitle(s) {
+            let title = s.title.intersection(boardBounds)
+            guard !title.isEmpty else { continue }
+            let name = editableName(s).intersection(title)
+            if name.isEmpty {
+                addCursorRect(title, cursor: .pointingHand)
+            } else {
+                // Cursor rectangles cannot overlap reliably.
+                let (above, rest) = title.divided(atDistance: name.minY - title.minY, from: .minYEdge)
+                let (middle, below) = rest.divided(atDistance: name.height, from: .minYEdge)
+                let (left, tail) = middle.divided(atDistance: name.minX - middle.minX, from: .minXEdge)
+                let right = tail.divided(atDistance: name.width, from: .minXEdge).remainder
+                for r in [above, below, left, right] where !r.isEmpty { addCursorRect(r, cursor: .pointingHand) }
+                addCursorRect(name, cursor: .iBeam)
+            }
+        }
         if !searchDragRect.isNull { addCursorRect(searchDragRect, cursor: .openHand) }
         for handle in handles {
             for region in handle.regions { addCursorRect(region, cursor: .columnResize) }

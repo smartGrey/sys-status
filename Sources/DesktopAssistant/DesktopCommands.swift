@@ -7,6 +7,51 @@ enum DesktopRequest {
     case folder(String)
 }
 
+// Only the board that issued the command may advance its selection. Capture
+// the displayed order, including rows that can enter Recent's three-row window.
+@MainActor
+struct DesktopDeletion {
+    private weak var board: DesktopBoard?
+    private let revision: Int
+    private let ids: Set<String>
+    private let group: String
+    private let candidates: [String]
+    private let query: String
+    private let tag: String?
+
+    init?(_ board: DesktopBoard, files: [DesktopItem]) {
+        guard let row = board.focusedRow, board.selection == Set(files.map(\.id)) else { return nil }
+        self.board = board
+        revision = board.selectionRevision
+        ids = board.selection
+        group = row.section.group.id
+        let entries = row.section.entries
+        candidates = entries.dropFirst(row.index + 1).map(\.id) + entries.prefix(row.index).reversed().map(\.id)
+        query = board.search.stringValue
+        tag = board.controller?.filtering
+    }
+
+    // Check before reload removes missing items from both boards' selections.
+    var isCurrent: Bool {
+        guard let board else { return false }
+        return board.selectionRevision == revision && board.selection == ids && board.selectionGroup == group
+            && board.down == nil && board.editing == nil && board.search.stringValue == query
+            && (board.quick || board.controller?.filtering == tag)
+    }
+
+    func advance() {
+        guard let board, board.selection.isEmpty,
+            let section = board.sections.first(where: { $0.group.id == group }) else { return }
+        let rows = board.accessible(section)
+        let available = Set(rows.map(\.id))
+        guard let next = candidates.first(where: { !ids.contains($0) && available.contains($0) }),
+            let i = rows.firstIndex(where: { $0.id == next }) else { return }
+        let row = DesktopRow(section: section, index: i)
+        board.selectRow(row)
+        board.revealSelection(row)
+    }
+}
+
 extension DesktopAssistantController {
     func ask(_ title: String, value: String, button: String, detail: String = "", suffix: String = "") -> String? {
         let alert = NSAlert()
@@ -85,10 +130,10 @@ extension DesktopAssistantController {
         }
     }
 
-    func trash(_ selected: [DesktopItem]) {
+    func trash(_ selected: [DesktopItem], from board: DesktopBoard) {
         let files = selected.compactMap(validated)
         guard !files.isEmpty, files.count == selected.count else { return }
-        perform(.trash, sources: files)
+        perform(.trash, sources: files, deletion: DesktopDeletion(board, files: selected))
     }
 
     func duplicate(_ selected: [DesktopItem]) {
@@ -97,7 +142,7 @@ extension DesktopAssistantController {
         perform(.duplicate, sources: files)
     }
 
-    func confirmErasure(_ selected: [DesktopItem]) {
+    func confirmErasure(_ selected: [DesktopItem], from board: DesktopBoard) {
         let files = selected.compactMap(validated)
         guard writable, !files.isEmpty, files.count == selected.count else { return }
         let alert = NSAlert()
@@ -114,7 +159,7 @@ extension DesktopAssistantController {
         remove.setAccessibilityLabel("彻底删除")
         remove.keyEquivalent = ""
         guard WindowPresentation.shared.run(alert) == .alertSecondButtonReturn else { return }
-        perform(.erase, sources: files)
+        perform(.erase, sources: files, deletion: DesktopDeletion(board, files: selected))
     }
 
     @discardableResult func accept(
@@ -205,7 +250,7 @@ extension DesktopAssistantController {
     /// Copy the immutable drag inputs before the dragging session ends. Never infer deletion from a drag result.
     private func perform(
         _ request: DesktopRequest, sources: [DesktopFile], group: String? = nil, before: String? = nil, part: String? = nil,
-        fromPanel: Bool = false
+        fromPanel: Bool = false, deletion: DesktopDeletion? = nil
     ) {
         guard writable, let identity = rootIdentity else {
             feedback("文件操作暂不可用")
@@ -274,7 +319,9 @@ extension DesktopAssistantController {
             let duplicate: Bool
             if case .duplicate = request { duplicate = true } else { duplicate = false }
             if erased > 0 { history.removeAll() }
-            await finishBatch(changes, group: group, before: before, restore: nil, part: part, duplicate: duplicate, fromPanel: fromPanel)
+            await finishBatch(
+                changes, group: group, before: before, restore: nil, part: part, duplicate: duplicate,
+                fromPanel: fromPanel, deletion: failure == nil ? deletion : nil)
             if let failure { report(failure) }
             if stopped || failure != nil {
                 feedback("已完成 \(changes.count+erased) 项，其余已停止")
@@ -315,7 +362,7 @@ extension DesktopAssistantController {
 
     private func finishBatch(
         _ changes: [DesktopChange], group: String?, before: String?, restore: DesktopOrganization?, part: String? = nil,
-        duplicate: Bool = false, fromPanel: Bool = false
+        duplicate: Bool = false, fromPanel: Bool = false, deletion: DesktopDeletion? = nil
     ) async {
         let (folder, mounts, internalDisks) = (root, settings.showDisks, settings.internalDisks)
         do {
@@ -349,7 +396,9 @@ extension DesktopAssistantController {
                 imported = ids
                 layout.put(ids, in: group, before: before, part: part, folders: folders)
             }
+            let advance = deletion?.isCurrent == true
             apply(result, organization: layout, imported: fromPanel ? [] : imported)
+            if advance { deletion?.advance() }
             if fromPanel, let group {
                 quickBoard?.revealPanelImport(imported, group: group)
             }

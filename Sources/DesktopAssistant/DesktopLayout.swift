@@ -123,6 +123,16 @@ struct DesktopSection {
     }
     var maxOffset: CGFloat { max(0, rows.height - body.height) }
     var atBottom: Bool { offset >= maxOffset - 2 }
+    func scrollThumb(cornerRadius: CGFloat) -> CGRect? {
+        // Center the thumb in the existing gutter and stop before the card curves inward.
+        let width: CGFloat = 3
+        let x = (body.maxX + frame.maxX - width) / 2
+        let track = min(body.maxY, frame.maxY - cornerRadius) - body.minY
+        guard maxOffset > 0, track > 0 else { return nil }
+        let height = min(track, max(14, track * body.height / rows.height))
+        let y = body.minY + offset / maxOffset * (track - height)
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
     func rect(_ i: Int) -> NSRect {
         NSRect(
             x: body.minX, y: body.minY + (rows.tops.indices.contains(i) ? rows.tops[i] : rows.height) - offset,
@@ -151,6 +161,14 @@ struct DesktopSection {
     var arrow: CGRect { CGRect(x: title.maxX - 37, y: title.minY + 6, width: 31, height: 32) }
     var more: CGRect { arrow.offsetBy(dx: -31, dy: 0) }
     var controlsX: CGFloat { group.ordinary ? more.minX : arrow.minX }
+    // Drawing and hit testing must agree when the badge or a narrow column clips the name.
+    func headingName(unread: Int, quick: Bool) -> (frame: CGRect, text: CGRect) {
+        let limit = unread > 0 ? badge(unread, quick: quick).minX - 4 : (quick ? title.maxX - 36 : controlsX)
+        let left = title.minX + 15
+        let frame = CGRect(x: left, y: title.midY - 10, width: max(20, limit - left - (unread > 0 ? 0 : 34)), height: 22)
+        let width = (group.name as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 15, weight: .semibold)]).width
+        return (frame, frame.divided(atDistance: min(frame.width, ceil(width)), from: .minXEdge).slice)
+    }
     func badge(_ count: Int, quick: Bool = false) -> CGRect {
         let w: CGFloat = 55 + CGFloat(String(count).count) * 8
         return CGRect(x: (quick ? arrow.minX : controlsX) - w - 4, y: title.midY - 12, width: w, height: 24)

@@ -139,8 +139,12 @@ extension DesktopBoard {
             let selected = base.dark ? DesktopPalette.color(0x457EAC, 0.24) : DesktopPalette.selection
             wash = selected
             fill(selectionRect, selected)
-            (base.dark ? DesktopPalette.color(0x124E74, 0.45) : DesktopPalette.edge).setStroke()
-            NSBezierPath(roundedRect: selectionRect.insetBy(dx: 0.5, dy: 0.5), xRadius: 8.5, yRadius: 8.5).stroke()
+            let active = selection.count > 1 && group == selectionGroup && item.id == anchor
+            let edge = base.dark ? DesktopPalette.color(0x124E74, 0.45) : DesktopPalette.edge
+            (active ? edge.withAlphaComponent(0.88) : edge).setStroke()
+            let border = NSBezierPath(roundedRect: selectionRect.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
+            border.lineWidth = active ? 2 : 1
+            border.stroke()
         } else {
             let flashing = highlighted.contains(item.id) && ProcessInfo.processInfo.systemUptime < highlightEnd
             wash = flashing ? .systemMint.withAlphaComponent(0.22) : row.contains(hover) ? base.color.withAlphaComponent(0.12) : nil
@@ -197,7 +201,7 @@ extension DesktopBoard {
     func updateHover(_ point: NSPoint) {
         let old = hover
         hover = point
-        controller?.hoverPreview.move(self, to: point)
+        if old != point { controller?.hoverPreview.move(self, to: point) }
         for s in sections where s.frame.contains(old) || s.frame.contains(point) {
             setNeedsDisplay(s.frame)
         }
@@ -299,12 +303,9 @@ extension DesktopBoard {
         let new = !filtering && !ids.isEmpty
         let rx = quick ? title.maxX - 36 : s.arrow.minX
         let badge = s.badge(ids.count, quick: quick)
-        let limit = new ? badge.minX - 4 : (quick ? rx : s.controlsX)
-        let left = title.minX + 15
-        let name = CGRect(x: left, y: y - 10, width: max(20, limit - left - (new ? 0 : 34)), height: 22)
-        let w = (g.name as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 15, weight: .semibold)]).width
-        let labelWidth = min(name.width, ceil(w)) + (new ? 0 : 9 + 8 * CGFloat(String(count).count))
-        let label = CGRect(x: left, y: y - 8, width: labelWidth, height: 16)
+        let (name, textBox) = s.headingName(unread: new ? ids.count : 0, quick: quick)
+        let labelWidth = textBox.width + (new ? 0 : 9 + 8 * CGFloat(String(count).count))
+        let label = CGRect(x: name.minX, y: y - 8, width: labelWidth, height: 16)
         let header = localInk(g.id, .header, in: label)
         let a = quick ? CGRect(x: rx, y: y - 16, width: 30, height: 32) : s.arrow
         let arrow = localInk(g.id, .arrow, in: a.insetBy(dx: 8, dy: 8))
@@ -339,7 +340,7 @@ extension DesktopBoard {
         } else {
             // Optical alignment of the smaller SF digits with the 15 pt group title.
             let countCenter = y - 0.25
-            let rect = CGRect(x: min(name.maxX, left + w + 8), y: countCenter - 8.5, width: 34, height: 17)
+            let rect = CGRect(x: min(name.maxX, textBox.maxX + 8), y: countCenter - 8.5, width: 34, height: 17)
             text("\(count)", rect, size: 13, color: reading.secondary(quick ? 0.72 : 0.84), reading: reading)
         }
         if g.id == DesktopGroup.recent && !g.collapsed && count > 3 && title.width >= 248 {
@@ -396,7 +397,6 @@ extension DesktopBoard {
         guard !s.body.isEmpty, !s.group.collapsed, s.group.id != DesktopGroup.search else { return }
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: s.body).addClip()
-        defer { NSGraphicsContext.restoreGraphicsState() }
         if s.rows.height == 0 {
             let rect = s.body.insetBy(dx: 12, dy: 16)
             let empty = localInk(group, .empty, in: rect.divided(atDistance: 68, from: .minXEdge).slice)
@@ -448,12 +448,11 @@ extension DesktopBoard {
         if !quick, let i = plusIndex(s, hover), let button = s.plus(i) {
             dividerButton("plus", frame: button, reading: localInk(group, .add, in: button))
         }
-        if !quick && s.maxOffset > 0 && (group != DesktopGroup.recent || recentExpanded) {
-            let h = min(s.body.height, max(14, s.body.height * s.body.height / s.rows.height))
-            let y = s.body.minY + s.offset / s.maxOffset * (s.body.height - h)
-            let thumb = CGRect(x: s.body.maxX - 3, y: y, width: 3, height: h)
+        NSGraphicsContext.restoreGraphicsState()
+        if !quick, group != DesktopGroup.recent || recentExpanded,
+            let thumb = s.scrollThumb(cornerRadius: owner.displayStyle.radius) {
             let ink = localInk(group, .scroll, in: thumb)
-            fill(thumb, ink.color.withAlphaComponent(s.frame.contains(hover) || scrolling ? 0.55 : 0.19), radius: 1.5)
+            fill(thumb, ink.color.withAlphaComponent(s.frame.contains(hover) || scrolling ? 0.55 : 0.19), radius: thumb.width / 2)
             func fade(_ edge: CGRectEdge) {
                 let top = edge == .minYEdge
                 let rect = s.body.divided(atDistance: 8, from: edge).slice

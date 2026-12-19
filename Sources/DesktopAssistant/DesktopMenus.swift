@@ -39,6 +39,7 @@ extension DesktopBoard {
         }
         owner.flush()
         resumeFollowing()
+        refreshSelectionPreview()
     }
 
     func open(_ items: [DesktopItem], using app: URL? = nil) {
@@ -113,8 +114,8 @@ extension DesktopBoard {
         menu.command("复制绝对路径") { self.copyFiles(files, paths: true) }
         if files.count == 1 { menu.command("重命名") { DispatchQueue.main.async { self.editFile(first) } } }
         menu.addItem(.separator())
-        menu.command("移到废纸篓") { owner.trash(files) }
-        menu.command("彻底删除") { owner.confirmErasure(files) }
+        menu.command("移到废纸篓") { owner.trash(files, from: self) }
+        menu.command("彻底删除") { owner.confirmErasure(files, from: self) }
         return menu
     }
 
@@ -176,12 +177,9 @@ extension DesktopBoard {
         let point = convert(event.locationInWindow, from: nil)
         if let section = section(at: point) {
             if let index = section.index(at: point) {
-                selectionGroup = section.group.id
                 let id = section.entries[index].id
-                if !selection.contains(id) {
-                    selection = [id]
-                    anchor = id
-                }
+                if !selection.contains(id) { selection = [id] }
+                setFocus(DesktopRow(section: section, index: index))
                 needsDisplay = true
                 present(fileMenu(owner, files: selected), at: point)
                 return
@@ -194,7 +192,7 @@ extension DesktopBoard {
                 return
             }
         }
-        selection.removeAll()
+        clearSelection()
         needsDisplay = true
         if !quick { present(backgroundMenu(owner), at: point) }
     }

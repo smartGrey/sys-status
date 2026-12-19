@@ -80,6 +80,7 @@ extension DesktopBoard {
             controller?.refresh()
         }
         localDrop = false
+        refreshSelectionPreview()
     }
 
     func clearDrop() {

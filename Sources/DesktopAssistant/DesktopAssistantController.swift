@@ -64,12 +64,12 @@ final class DesktopAssistantController: NSObject {
 
     let report: @MainActor (Error) -> Void
 
-    init(url: URL, root: URL = .desktopDirectory, presentDesktop: Bool = true,
+    init(url: URL, root: URL = .desktopDirectory, presentDesktop: Bool = true, operations: DesktopFileOperations? = nil,
          report: @escaping @MainActor (Error) -> Void) {
         self.report = report
         store = .init(url: url)
-        operations = .init(journal: url.deletingLastPathComponent().appendingPathComponent("desktop-operation.json"),
-                           desktopRoot: root)
+        self.operations = operations ?? .init(
+            journal: url.deletingLastPathComponent().appendingPathComponent("desktop-operation.json"), desktopRoot: root)
         self.root = root
         capture = presentDesktop
         super.init()

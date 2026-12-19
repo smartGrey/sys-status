@@ -297,7 +297,8 @@ struct DesktopPreferences: View {
         })
         return VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Toggle("悬停预览", isOn: hoverOption(\.enabled))
+                Toggle("文件预览", isOn: hoverOption(\.enabled))
+                    .help("悬停或选中文件时展示预览，多选时展示缩略图拼图")
                 Spacer()
                 Toggle("连续浏览加速", isOn: hoverOption(\.accelerate))
                     .disabled(!owner.settings.hover.enabled)

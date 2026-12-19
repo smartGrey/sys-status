@@ -58,9 +58,19 @@ extension DesktopBoard {
             reload()
         }
     }
+    func editableName(_ section: DesktopSection) -> CGRect {
+        guard !quick, !filtering, !section.group.permanent else { return .null }
+        return section.headingName(unread: unread(section.group).count, quick: false).text
+    }
+
+    func clickableTitle(_ section: DesktopSection) -> Bool {
+        guard section.group.id != DesktopGroup.search else { return false }
+        if filtering { return !quick && section.group.collapsed && !section.entries.isEmpty }
+        return quick || section.group.id != DesktopGroup.recent || section.entries.count > 3
+    }
     var endingInteraction: Bool {
         editing != nil || search.currentEditor() != nil || popover?.isShown == true
-            || controller?.preview?.isVisible == true || controller?.hoverPreview.presentedID != nil
+            || controller?.preview?.isVisible == true || controller?.hoverPreview.showingHover == true
             || controller?.menuTracking.isActive == true
     }
 
@@ -149,16 +159,6 @@ extension DesktopBoard {
                     groupMenu(g, at: p)
                     return
                 }
-                if id == DesktopGroup.recent && s.entries.count > 3 && p.x >= s.arrow.minX - 58 {
-                    recentExpanded.toggle()
-                    scrollStates[id] = nil
-                    reload()
-                    return
-                }
-                if s.arrow.contains(p) {
-                    if id != DesktopGroup.recent { owner.change { $0.edit(id) { $0.collapsed.toggle() } } }
-                    return
-                }
                 downGroup = id
             } else if !filtering && g.ordinary && s.body.contains(p) {
                 if let i = plusIndex(s, p), s.plus(i)?.contains(p) == true {
@@ -202,17 +202,20 @@ extension DesktopBoard {
         }
         let item = section.entries[index]
         if !section.group.ordinary { touchGroups(containing: [item.id]) }
-        selectionGroup = section.group.id
+        let row = DesktopRow(section: section, index: index)
         downItem = item.id
-        if flags.contains(.shift), let anchor, let start = section.entries.firstIndex(where: { $0.id == anchor }) {
-            let ids = section.entries[min(start, index)...max(start, index)].map(\.id)
-            selection = flags.contains(.command) ? selection.union(ids) : Set(ids)
+        if flags.contains(.shift) {
+            selectRow(row, extend: true, additive: flags.contains(.command))
         } else if flags.contains(.command) {
-            if !selection.insert(item.id).inserted { selection.remove(item.id) }
-            anchor = item.id
+            if selection.insert(item.id).inserted {
+                setFocus(row)
+            } else {
+                selection.remove(item.id)
+                resolveFocus(near: p)
+            }
         } else {
             if !selection.contains(item.id) { selection = [item.id] }
-            anchor = item.id
+            setFocus(row)
             if event.clickCount == 2 { open([item]) }
         }
     }
@@ -223,7 +226,10 @@ extension DesktopBoard {
         defer {
             if let id = downGroup { touch(id) }
             if let item = downItem { touchGroups(containing: [item]) }
-            if marquee != nil { touchGroups(containing: Array(selection)) }
+            if marquee != nil {
+                resolveFocus(near: p)
+                touchGroups(containing: Array(selection))
+            }
             resetPointer()
             owner.flush()
         }
@@ -243,12 +249,21 @@ extension DesktopBoard {
             }
             reload()
             if draggingGroup == DesktopGroup.search && filtering { freezeSearchLayout() }
-        } else if let id = downGroup, let s = section(at: p), s.group.id == id {
+        } else if let id = downGroup, let s = section(at: p), s.group.id == id, s.title.contains(p),
+            hypot(p.x - down.x, p.y - down.y) < 4 {
             if id == DesktopGroup.search {
                 focusSearch()
-            } else if !s.group.permanent && p.x < s.controlsX {
+            } else if editableName(s).contains(down) {
                 let f = CGRect(x: s.title.minX + 14, y: s.title.midY - 14, width: s.title.width - 85, height: 28)
                 beginEdit(.group(id), text: s.group.name, frame: f)
+            } else if id == DesktopGroup.recent {
+                if s.entries.count > 3 {
+                    recentExpanded.toggle()
+                    scrollStates[id] = nil
+                    reload()
+                }
+            } else {
+                owner.change { $0.edit(id) { $0.collapsed.toggle() } }
             }
         } else if let downItem, event.modifierFlags.intersection([.shift, .command]).isEmpty {
             selection = [downItem]
@@ -265,11 +280,6 @@ extension DesktopBoard {
         } else if marqueeSession != nil, selection.isEmpty {
             clearSelection()
         }
-    }
-    private func clearSelection() {
-        selection.removeAll()
-        anchor = nil
-        selectionGroup = nil
     }
     func resetPointer() {
         let changed = groupPreview != nil || resize != nil || draggingGroup != nil
@@ -371,6 +381,7 @@ extension DesktopBoard {
         } else {
             horizontal -= dy
         }
+        horizontalAim = nil
         scrolling = true
         scrollTimer?.invalidate()
         scrollTimer = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: false) { [weak self] _ in
@@ -378,6 +389,7 @@ extension DesktopBoard {
                 self?.scrolling = false
                 self?.needsDisplay = true
                 self?.controller?.flush()
+                self?.refreshSelectionPreview()
             }
         }
         reload()
@@ -386,6 +398,12 @@ extension DesktopBoard {
     func handleKey(_ event: NSEvent) -> Bool {
         guard let owner = controller else { return false }
         let command = event.modifierFlags.contains(.command)
+        if !command && (123...126).contains(event.keyCode) {
+            guard !event.modifierFlags.contains(.control), !event.modifierFlags.contains(.option) else { return false }
+            step(keyCode: event.keyCode, extend: event.modifierFlags.contains(.shift))
+            owner.flush()
+            return true
+        }
         let key = event.charactersIgnoringModifiers?.lowercased()
         let files = selected
         if command, !quick, ["+", "=", "-", "0"].contains(key ?? "") {
@@ -401,10 +419,13 @@ extension DesktopBoard {
                 !event.modifierFlags.contains(.option) || event.keyCode == 8
             else { return false }
             switch event.keyCode {
-            case 51: if !event.isARepeat { owner.trash(files) }
+            case 51: if !event.isARepeat { owner.trash(files, from: self) }
             case 8: copyFiles(files, paths: event.modifierFlags.contains(.option))
             case 6: if !event.isARepeat { owner.undo() }
-            case 0: selection = Set(sections.flatMap { accessible($0) }.filter { !$0.volume }.map(\.id))
+            case 0:
+                selection = Set(sections.flatMap { accessible($0) }.filter { !$0.volume }.map(\.id))
+                resolveFocus()
+                setFocus(focusedRow)
             case 3: focusSearch()
             case 31: open(files)
             default: return false
@@ -431,16 +452,15 @@ extension DesktopBoard {
             editFile(files[0])
         } else if key == "t", !files.isEmpty, !files.contains(where: \.volume) {
             present(tagMenu(owner, ids: files.map(\.id)), at: menuPoint(for: files[0].id))
-        } else if event.keyCode == 125 || event.keyCode == 126 {
-            step(forward: event.keyCode == 125, extend: event.modifierFlags.contains(.shift))
         } else {
             return false
         }
-        if event.keyCode != 125 && event.keyCode != 126 && !(command && event.keyCode == 3) {
+        if !(command && event.keyCode == 3) {
             touchGroups(containing: selected.map(\.id))
         }
         needsDisplay = true
         owner.flush()
+        refreshSelectionPreview()
         return true
     }
 
@@ -451,31 +471,5 @@ extension DesktopBoard {
             }
         }
         return .zero
-    }
-
-    private func step(forward: Bool, extend: Bool) {
-        var known = Set<String>()
-        let rows = sections.flatMap { section in
-            accessible(section).indices.filter { known.insert(section.entries[$0].id).inserted }.map { (section, $0) }
-        }
-        guard !rows.isEmpty else { return }
-        let start = rows.firstIndex { $0.0.entries[$0.1].id == anchor }
-        let (section, i) = rows[min(rows.count - 1, max(0, (start ?? (forward ? -1 : rows.count)) + (forward ? 1 : -1)))]
-        let id = section.entries[i].id
-        selectionGroup = section.group.id
-        touchGroups(containing: [id])
-        anchor = id
-        selection = extend ? selection.union([id]) : [id]
-        let rect = section.rect(i)
-        let box = quick ? boardBounds : section.body
-        let delta = min(0, rect.minY - box.minY) + max(0, rect.maxY - box.maxY)
-        if quick {
-            panelOffset += delta
-        } else {
-            if section.group.id == DesktopGroup.recent && i >= 3 { recentExpanded = true }
-            scrollTo(section, value: section.offset + delta)
-            horizontal += min(0, section.frame.minX - boardBounds.minX) + max(0, section.frame.maxX - boardBounds.maxX)
-        }
-        reload()
     }
 }

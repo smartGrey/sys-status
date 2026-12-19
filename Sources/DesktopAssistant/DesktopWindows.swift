@@ -66,6 +66,7 @@ final class DesktopWindow: NSWindow {
     override var canBecomeMain: Bool { true }
 
     override func orderOut(_ sender: Any?) {
+        board.controller?.hoverPreview.cancel(on: board)
         board.wallpaper.reset()
         if board.marqueeSession != nil { board.resetPointer() }
         BackgroundCursor.end(in: self)
