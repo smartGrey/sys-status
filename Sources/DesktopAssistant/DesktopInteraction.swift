@@ -46,9 +46,40 @@ extension DesktopBoard {
             return nil
         }
         let edge = p.y < s.rect(i).midY ? i : i + 1
-        guard let button = s.plus(edge), abs(p.y - button.midY) <= 16, s.body.contains(button) else { return nil }
+        guard let button = s.plus(edge), abs(p.y - button.midY) <= 12, s.body.contains(button) else { return nil }
         return edge
     }
+
+    var canShowTrash: Bool {
+        guard let owner = controller else { return false }
+        return owner.writable && editing == nil && !scrolling && !inLiveResize && ease == 0
+            && (down == nil || trashPress != nil) && sourceIDs.isEmpty && incoming == nil && insertion == nil
+            && targetText == nil && !owner.menuTracking.isActive && owner.preview?.isVisible != true && popover?.isShown != true
+    }
+
+    func hoveredTrashButton(_ s: DesktopSection, _ index: Int) -> CGRect? {
+        guard s.rect(index).contains(hover), s.body.contains(hover), boardBounds.contains(hover),
+            canShowTrash, plusIndex(s, hover) == nil else { return nil }
+        return s.trashButton(index, in: boardBounds)
+    }
+
+    func trashHit(at point: CGPoint) -> DesktopRow? {
+        guard let s = section(at: point), let i = s.index(at: point),
+            hoveredTrashButton(s, i)?.contains(point) == true else { return nil }
+        return DesktopRow(section: s, index: i)
+    }
+
+    func cancelTrashPress() {
+        guard trashPress != nil else { return }
+        resetPointer()
+    }
+
+    func refreshTrashControls() {
+        if let section = section(at: hover) { setNeedsDisplay(section.frame) }
+        window?.invalidateCursorRects(for: self)
+        BackgroundCursor.refresh(self)
+    }
+
     func togglePanel(_ id: String) {
         guard let owner = controller else { return }
         owner.panelGroup = owner.panelGroup == id ? nil : id
@@ -90,11 +121,22 @@ extension DesktopBoard {
             return
         }
         if quick { owner.keepPanelOpen?() }
+        let p = convert(event.locationInWindow, from: nil)
+        let trash = trashHit(at: p)
         let dismissing = dismissingPress === event || endingInteraction
         dismissingPress = nil
         window?.makeKey()
         guard window?.makeFirstResponder(self) != false, editing == nil else { return }
-        let p = convert(event.locationInWindow, from: nil)
+        if let trash {
+            touch(trash.section.group.id)
+            trashPress = trash
+            down = p
+            needsDisplay = true
+            return
+        }
+        // Never turn a second press during an in-flight trash operation into a double-click to open.
+        if owner.busy, let s = section(at: p), let i = s.index(at: p),
+            s.trashButton(i, in: boardBounds)?.contains(p) == true { return }
         if quick && panelSearchFrame.contains(p) {
             focusSearch()
             return
@@ -233,7 +275,10 @@ extension DesktopBoard {
             resetPointer()
             owner.flush()
         }
-        if let resize {
+        if let press = trashPress {
+            guard let row = trashHit(at: p), row.section.group.id == press.section.group.id, row.item == press.item else { return }
+            owner.trash([row.item], from: self, clickedRow: row)
+        } else if let resize {
             hover = p
             self.resize = nil
             if resize.widths != resize.preview { owner.change { $0.weights = resize.preview } }
@@ -284,6 +329,7 @@ extension DesktopBoard {
     func resetPointer() {
         let changed = groupPreview != nil || resize != nil || draggingGroup != nil
         down = nil
+        trashPress = nil
         wallpaper.press = nil
         downGroup = nil
         downItem = nil
@@ -343,6 +389,11 @@ extension DesktopBoard {
     func pointerDragged(_ event: NSEvent) {
         guard let down else { return }
         let p = convert(event.locationInWindow, from: nil)
+        if trashPress != nil {
+            if trashHit(at: p) == nil { cancelTrashPress() }
+            updateHover(p)
+            return
+        }
         if var resize {
             let i = resize.index
             let w = resize.widths
@@ -367,6 +418,7 @@ extension DesktopBoard {
     }
 
     func scroll(_ event: NSEvent) {
+        cancelTrashPress()
         guard editing == nil else { return }
         let factor: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 24
         let dx = event.scrollingDeltaX * factor
@@ -387,6 +439,7 @@ extension DesktopBoard {
         scrollTimer = Timer.scheduledTimer(withTimeInterval: 0.18, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.scrolling = false
+                self?.refreshTrashControls()
                 self?.needsDisplay = true
                 self?.controller?.flush()
                 self?.refreshSelectionPreview()

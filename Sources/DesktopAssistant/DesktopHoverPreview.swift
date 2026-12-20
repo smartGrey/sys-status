@@ -6,6 +6,8 @@ private struct PreviewTarget: Equatable {
     let item: DesktopItem
     let tiles: [DesktopItem]
     let count: Int
+    let layout: DesktopPreviewLayout
+    let showHidden: Bool
     var isSelection: Bool { count > 0 }
 }
 
@@ -34,7 +36,18 @@ extension DesktopBoard {
                 }
             }
         }
-        return PreviewTarget(group: row.section.group.id, item: row.item, tiles: tiles, count: selection.count)
+        return previewTarget(row.section, row.item, tiles: tiles, count: selection.count)
+    }
+
+    fileprivate func previewTarget(
+        _ section: DesktopSection, _ item: DesktopItem, tiles: [DesktopItem] = [], count: Int = 0
+    ) -> PreviewTarget {
+        let folder = item.folder && count <= 1
+        let box = window?.convertToScreen(convert(section.frame, to: nil)) ?? section.frame
+        let layout = DesktopPreviewLayout(preset: controller?.settings.hover.size ?? .roomy, group: box,
+            screen: window?.screen?.visibleFrame ?? bounds, scale: window?.backingScaleFactor ?? 2)
+        return PreviewTarget(group: section.group.id, item: item, tiles: tiles, count: count,
+                             layout: layout, showHidden: folder && controller?.settings.showHidden == true)
     }
 
     func hoverItem(at point: CGPoint) -> (DesktopSection, DesktopItem)? {
@@ -42,6 +55,7 @@ extension DesktopBoard {
             !section.group.collapsed, let i = section.index(at: point)
         else { return nil }
         if let edge = plusIndex(section, point), section.plus(edge)?.contains(point) == true { return nil }
+        if trashHit(at: point) != nil { return nil }
         return (section, section.entries[i])
     }
 }
@@ -130,7 +144,13 @@ final class DesktopHoverPreview {
 
     func revalidate(_ sender: DesktopBoard) {
         if sender === board, let target, !target.isSelection {
-            if matches(target, on: sender) { return }
+            if let (section, item) = sender.hoverItem(at: sender.hover), section.group.id == target.group,
+                item == target.item, sender.controller?.items[item.id] == item {
+                let updated = sender.previewTarget(section, item)
+                if updated != target { request(updated, on: sender, wait: 0) }
+                else if presented == target { position(target, on: sender) }
+                return
+            }
             cancel()
         }
         if sender === board || board == nil { followSelection(sender) }
@@ -178,7 +198,7 @@ final class DesktopHoverPreview {
             followSelection(sender)
             return
         }
-        let next = PreviewTarget(group: section.group.id, item: item, tiles: [], count: 0)
+        let next = sender.previewTarget(section, item)
         let wait = owner.settings.hover.milliseconds(continuing: showingHover)
         request(next, on: sender, wait: wait)
     }
@@ -206,7 +226,6 @@ final class DesktopHoverPreview {
                 do { try await Task.sleep(for: .milliseconds(wait)) } catch { return }
             }
             guard let self, let sender, ticket == generation, matches(next, on: sender) else { return }
-            let scale = sender.window?.backingScaleFactor ?? 2
             if next.count > 1 {
                 var images: [String: CGImage] = [:]
                 showGrid(next, images: images, on: sender)
@@ -214,7 +233,7 @@ final class DesktopHoverPreview {
                     guard !Task.isCancelled, !item.folder, !item.volume,
                         let type = UTType(filenameExtension: item.url.pathExtension),
                         type.conforms(to: .image) || type == .pdf || type.conforms(to: .movie) else { continue }
-                    let content = await load(item, on: sender, scale: scale)
+                    let content = await load(item, on: sender, layout: next.layout, grid: true)
                     guard ticket == generation else { return }
                     if let image = content?.image {
                         images[item.id] = image
@@ -230,25 +249,29 @@ final class DesktopHoverPreview {
                 show(next, content: .init(), on: sender)
             }
             defer { placeholder.cancel() }
-            let content = await load(next.item, on: sender, scale: scale)
+            let content = await load(next.item, on: sender, layout: next.layout)
             guard ticket == generation else { return }
             guard let content else { cancel(); return }
             show(next, content: content, on: sender)
         }
     }
 
-    private func load(_ item: DesktopItem, on sender: DesktopBoard, scale: CGFloat) async -> DesktopPreviewContent? {
+    private func load(
+        _ item: DesktopItem, on sender: DesktopBoard, layout: DesktopPreviewLayout, grid: Bool = false
+    ) async -> DesktopPreviewContent? {
         guard let owner = sender.controller else { return nil }
         let root = owner.root
         let identity = owner.rootIdentity
         let hidden = owner.settings.showHidden
         let source = await Task.detached(priority: .userInitiated) {
-            DesktopPreviewSource(item, root: root, identity: identity, showHidden: hidden, scale: scale)
+            DesktopPreviewSource(item, root: root, identity: identity, showHidden: hidden,
+                                 scale: layout.scale, targetSize: grid ? layout.tileSize : layout.imageBounds)
         }.value
         guard !Task.isCancelled else { return nil }
         guard let source else { return .init() }
         if !source.folder, let hit = cache.object(forKey: source.key) { return hit.content }
-        guard let content = await source.load(), !Task.isCancelled else { return nil }
+        let limit = DesktopHoverCard.candidateLimit(height: layout.maxHeight)
+        guard let content = await source.load(childLimit: limit), !Task.isCancelled else { return nil }
         if !source.folder { cache.setObject(Cached(content), forKey: source.key, cost: content.cost) }
         return content
     }
@@ -257,15 +280,15 @@ final class DesktopHoverPreview {
         guard sender.controller?.items[next.item.id] == next.item else { return false }
         if next.isSelection { return sender.selectionTarget == next }
         guard let (s, item) = sender.hoverItem(at: sender.hover) else { return false }
-        return s.group.id == next.group && item == next.item
+        return sender.previewTarget(s, item) == next
     }
 
     private func show(_ next: PreviewTarget, content: DesktopPreviewContent, on sender: DesktopBoard) {
         guard matches(next, on: sender) else { cancel(); return }
         let item = next.item
         let icon = sender.thumbnails[item.thumbnailKey] ?? sender.icons[item.thumbnailKey]
-        let view = DesktopHoverCard(item: item, content: content, icon: icon, scale: sender.window?.backingScaleFactor ?? 2)
-        present(view, for: next, on: sender)
+        let view = DesktopHoverCard(item: item, content: content, icon: icon, layout: next.layout)
+        present(view.fittedHost(maxHeight: next.layout.maxHeight), for: next, on: sender)
     }
 
     private func showGrid(_ next: PreviewTarget, images: [String: CGImage], on sender: DesktopBoard) {
@@ -277,13 +300,14 @@ final class DesktopHoverPreview {
             return DesktopPreviewGrid.Tile(item: item, image: icon,
                 thumbnail: images[item.id] != nil || sender.thumbnails[item.thumbnailKey] != nil)
         }
-        present(DesktopPreviewGrid(tiles: tiles, count: next.count), for: next, on: sender)
+        let grid = DesktopPreviewGrid(tiles: tiles, count: next.count, tileSize: next.layout.tileSize)
+        present(NSHostingView(rootView: grid), for: next, on: sender)
     }
 
-    private func present<Content: View>(_ view: Content, for next: PreviewTarget, on sender: DesktopBoard) {
+    private func present<Content: View>(_ host: NSHostingView<Content>, for next: PreviewTarget, on sender: DesktopBoard) {
         let p = panel ?? HoverPanel()
         panel = p
-        let size = p.prepare(view)
+        let size = p.prepare(host)
         position(next, on: sender, size: size)
     }
 
@@ -297,34 +321,34 @@ final class DesktopHoverPreview {
         }
         let pointer = window.convertPoint(toScreen: sender.convert(point, to: nil))
         if anchorY == nil { anchorY = pointer.y }
-        let frame = Self.placement(
+        let frame = next.layout.placement(
             size ?? panel.frame.size, group: box, pointer: pointer, anchor: anchorY ?? pointer.y, in: screen.visibleFrame)
         if size != nil || frame != panel.frame { panel.present(frame, parent: window) }
         presented = next
     }
-
-    static func placement(_ size: CGSize, group: CGRect, pointer: CGPoint, anchor: CGFloat, in screen: CGRect) -> CGRect
-    {
-        let area = screen.insetBy(dx: 8, dy: 8)
-        let w = min(size.width, area.width)
-        let h = min(size.height, area.height)
-        let right = group.maxX + 12
-        let left = group.minX - 12 - w
-        var x = right + w <= area.maxX ? right : left
-        if x < area.minX {
-            x = pointer.x < area.midX ? area.maxX - w : area.minX
-        }
-        x = max(area.minX, min(x, area.maxX - w))
-        var y = anchor - h / 2
-        if pointer.x >= x - 6 && pointer.x <= x + w + 6 {
-            y = pointer.y < area.midY ? pointer.y + 14 : pointer.y - h - 14
-        }
-        return CGRect(x: x, y: max(area.minY, min(y, area.maxY - h)), width: w, height: h)
-    }
 }
 
 @MainActor
-private final class HoverPanel: NSPanel {
+final class HoverPanel: NSPanel {
+    private static let radius: CGFloat = 18
+    // The behind-window blur is composited separately from the layer's clipped contents.
+    // Keep the entire continuous curve in the fixed caps; only stretch the straight edges.
+    private static let materialMask: NSImage = {
+        let cap = ceil(radius * 1.6)
+        let side = cap * 2 + 2
+        let size = CGSize(width: side, height: side)
+        let path = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .path(in: CGRect(origin: .zero, size: size)).cgPath
+        let mask = NSImage(size: size, flipped: false) { _ in
+            NSColor.black.setFill()
+            NSBezierPath(cgPath: path).fill()
+            return true
+        }
+        mask.capInsets = NSEdgeInsets(top: cap, left: cap, bottom: cap, right: cap)
+        mask.resizingMode = .stretch
+        return mask
+    }()
+
     private let material = NSVisualEffectView()
     private var revision = 0
     override var canBecomeKey: Bool { false }
@@ -343,16 +367,16 @@ private final class HoverPanel: NSPanel {
         material.material = .popover
         material.state = .active
         material.wantsLayer = true
-        material.layer?.cornerRadius = 18
+        material.layer?.cornerRadius = Self.radius
         material.layer?.cornerCurve = .continuous
         material.layer?.masksToBounds = true
         material.layer?.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
         material.layer?.borderWidth = 0.7
         contentView = material
+        material.maskImage = Self.materialMask
     }
 
-    func prepare<Content: View>(_ view: Content) -> CGSize {
-        let host = NSHostingView(rootView: view)
+    func prepare<Content: View>(_ host: NSHostingView<Content>) -> CGSize {
         let size = host.fittingSize
         host.sizingOptions = []
         material.subviews = [host]
@@ -369,7 +393,9 @@ private final class HoverPanel: NSPanel {
             level = parent.level
             parent.addChildWindow(self, ordered: .above)
         }
+        let resized = self.frame.size != frame.size
         setFrame(frame, display: true)
+        if resized { invalidateShadow() }
         if appearing { alphaValue = 0 }
         orderFrontRegardless()
         fade(to: 1, animated: appearing)
@@ -403,11 +429,65 @@ private final class HoverPanel: NSPanel {
     }
 }
 
-private struct DesktopHoverCard: View {
+struct DesktopHoverCard: View {
     let item: DesktopItem
     let content: DesktopPreviewContent
     let icon: NSImage?
-    let scale: CGFloat
+    let layout: DesktopPreviewLayout
+    private(set) var rowLimit: Int?
+    private(set) var imageHeight: CGFloat?
+    var visibleCount: Int { rowLimit ?? content.listing?.children.count ?? 0 }
+    var remainingCount: Int { (content.listing?.count ?? 0) - visibleCount }
+
+    private static let childHeight: CGFloat = 16
+    private static let childSpacing: CGFloat = 7
+
+    private var metrics: DesktopPreviewSize.Metrics { layout.preset.metrics }
+
+    private var innerWidth: CGFloat {
+        if let image = content.image {
+            let bounds = layout.imageBounds
+            let fitted = bounds.height * CGFloat(image.width) / CGFloat(image.height)
+            return min(bounds.width, max(324, ceil(fitted)))
+        }
+        let width = content.text?.isEmpty == false ? metrics.textWidth : (item.folder ? metrics.folderWidth : metrics.infoWidth)
+        return max(1, min(layout.maxWidth, width) - 20)
+    }
+
+    private func mediaHeight(_ image: CGImage) -> CGFloat {
+        let fitted = innerWidth * CGFloat(image.height) / CGFloat(image.width)
+        return imageHeight ?? min(layout.imageBounds.height, max(118, ceil(fitted)))
+    }
+
+    static func candidateLimit(height: CGFloat) -> Int {
+        // This upper bound deliberately ignores the icon, footer and insets.
+        Int(ceil(height / (childHeight + childSpacing)))
+    }
+
+    func fittedHost(maxHeight: CGFloat) -> NSHostingView<Self> {
+        var card = self
+        let host = NSHostingView(rootView: card)
+        // Measure with the actual footer, including wrapped names and details.
+        let overflow = ceil(host.fittingSize.height - maxHeight)
+        guard overflow > 0 else { return host }
+        if let image = content.image {
+            card.imageHeight = max(1, mediaHeight(image) - overflow)
+            host.rootView = card
+            return host
+        }
+        let text = content.text?.isEmpty == false
+        guard text || visibleCount > 0 else { return host }
+        var low = text ? 1 : 0, high = (text ? metrics.lines : visibleCount) - 1
+        while low < high {
+            let mid = (low + high + 1) / 2
+            card.rowLimit = mid
+            host.rootView = card
+            if host.fittingSize.height <= maxHeight { low = mid } else { high = mid - 1 }
+        }
+        card.rowLimit = low
+        host.rootView = card
+        return host
+    }
 
     private var details: String {
         var values = content.details
@@ -421,23 +501,27 @@ private struct DesktopHoverCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let image = content.image {
-                let ratio = CGFloat(image.height) / CGFloat(image.width)
-                Image(decorative: image, scale: scale).resizable().scaledToFit()
-                    .frame(width: 324, height: max(118, min(320, 324 * ratio)))
+                Image(decorative: image, scale: layout.scale).resizable().scaledToFit()
+                    .frame(width: innerWidth, height: mediaHeight(image))
                     .background(.black.opacity(0.14), in: RoundedRectangle(cornerRadius: 11))
                     .clipShape(RoundedRectangle(cornerRadius: 11))
             } else if let text = content.text, !text.isEmpty {
-                Text(verbatim: text).font(.system(size: 13, design: .monospaced)).lineSpacing(3).lineLimit(12)
-                    .frame(width: 300, alignment: .topLeading).padding(12)
+                Text(verbatim: text).font(.system(size: metrics.font, design: .monospaced))
+                    .lineSpacing(3).lineLimit(rowLimit ?? metrics.lines)
+                    .frame(width: max(1, innerWidth - 24), alignment: .topLeading).padding(12)
                     .background(.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
-            } else if let children = content.children {
-                VStack(alignment: .leading, spacing: 7) {
-                    ForEach(Array(children.prefix(5)), id: \.name) { child in
+            } else if let listing = content.listing {
+                let visible = listing.children.prefix(visibleCount)
+                VStack(alignment: .leading, spacing: Self.childSpacing) {
+                    ForEach(visible, id: \.name) { child in
                         Label(child.name, systemImage: child.folder ? "folder.fill" : "doc").lineLimit(1)
                             .truncationMode(.middle)
+                            .frame(minHeight: Self.childHeight)
                     }
-                    if children.isEmpty { Text("空文件夹").foregroundStyle(.secondary) }
-                    if children.count > 5 { Text("还有其他项目").foregroundStyle(.secondary) }
+                    if listing.count == 0 { Text("空文件夹").foregroundStyle(.secondary) }
+                    if remainingCount > 0 {
+                        Text("还有 \(remainingCount) 项").foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }.padding(6)
             }
             HStack(spacing: 10) {
@@ -455,12 +539,12 @@ private struct DesktopHoverCard: View {
                 }
             }.padding(.horizontal, 6).padding(.bottom, 3)
         }
-        .frame(width: content.image != nil || content.text != nil ? 324 : 264, alignment: .leading)
+        .frame(width: innerWidth, alignment: .leading)
         .padding(10).fixedSize()
     }
 }
 
-private struct DesktopPreviewGrid: View {
+struct DesktopPreviewGrid: View {
     struct Tile: Identifiable {
         let item: DesktopItem
         let image: NSImage
@@ -470,22 +554,25 @@ private struct DesktopPreviewGrid: View {
 
     let tiles: [Tile]
     let count: Int
+    let tileSize: CGSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("已选 \(count) 项").font(.headline)
-            LazyVGrid(columns: [GridItem(.fixed(156)), GridItem(.fixed(156))], spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(tileSize.width), spacing: 12), count: 2), spacing: 10) {
                 ForEach(tiles) { tile in
                     VStack(spacing: 5) {
                         Image(nsImage: tile.image).resizable().scaledToFit()
-                            .frame(width: tile.thumbnail ? 156 : 54, height: tile.thumbnail ? 104 : 54)
-                            .frame(width: 156, height: 104)
+                            .frame(width: tile.thumbnail ? tileSize.width : min(54, tileSize.height),
+                                   height: tile.thumbnail ? tileSize.height : min(54, tileSize.height))
+                            .frame(width: tileSize.width, height: tileSize.height)
                             .background(.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
                             .clipShape(RoundedRectangle(cornerRadius: 9))
                         Text(verbatim: tile.item.name).font(.callout).lineLimit(1).truncationMode(.middle)
+                            .frame(width: tileSize.width)
                     }
                 }
-            }.frame(width: 324)
+            }.frame(width: tileSize.width * 2 + 12)
             if count > tiles.count {
                 Text("还有 \(count - tiles.count) 项").foregroundStyle(.secondary)
             }

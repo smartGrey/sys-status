@@ -19,7 +19,12 @@ final class DesktopAssistantController: NSObject {
     var hidePanel: (() -> Void)?
     var openPanel: (() -> Void)?
     var history: [(DesktopOrganization, [DesktopChange])] = []
-    var busy = false
+    var busy = false {
+        didSet {
+            surface?.board.refreshTrashControls()
+            quickBoard?.refreshTrashControls()
+        }
+    }
     @Published var protected = false
     var revealed = false
     var filtering: String?

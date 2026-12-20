@@ -14,13 +14,17 @@ struct DesktopDeletion {
     private weak var board: DesktopBoard?
     private let revision: Int
     private let ids: Set<String>
+    private let focusGroup: String
     private let group: String
     private let candidates: [String]
     private let query: String
     private let tag: String?
 
-    init?(_ board: DesktopBoard, files: [DesktopItem]) {
-        guard let row = board.focusedRow, board.selection == Set(files.map(\.id)) else { return nil }
+    init?(_ board: DesktopBoard, files: [DesktopItem], clickedRow: DesktopRow? = nil) {
+        guard let focus = board.focusedRow, board.selection == Set(files.map(\.id)) else { return nil }
+        // A file selected in its home group can be trashed from Recent, or vice versa.
+        let row = clickedRow ?? focus
+        focusGroup = focus.section.group.id
         self.board = board
         revision = board.selectionRevision
         ids = board.selection
@@ -34,7 +38,7 @@ struct DesktopDeletion {
     // Check before reload removes missing items from both boards' selections.
     var isCurrent: Bool {
         guard let board else { return false }
-        return board.selectionRevision == revision && board.selection == ids && board.selectionGroup == group
+        return board.selectionRevision == revision && board.selection == ids && board.selectionGroup == focusGroup
             && board.down == nil && board.editing == nil && board.search.stringValue == query
             && (board.quick || board.controller?.filtering == tag)
     }
@@ -130,10 +134,10 @@ extension DesktopAssistantController {
         }
     }
 
-    func trash(_ selected: [DesktopItem], from board: DesktopBoard) {
+    func trash(_ selected: [DesktopItem], from board: DesktopBoard, clickedRow: DesktopRow? = nil) {
         let files = selected.compactMap(validated)
         guard !files.isEmpty, files.count == selected.count else { return }
-        perform(.trash, sources: files, deletion: DesktopDeletion(board, files: selected))
+        perform(.trash, sources: files, deletion: DesktopDeletion(board, files: selected, clickedRow: clickedRow))
     }
 
     func duplicate(_ selected: [DesktopItem]) {
@@ -327,6 +331,10 @@ extension DesktopAssistantController {
                 feedback("已完成 \(changes.count+erased) 项，其余已停止")
             } else if erased > 0 {
                 feedback("已彻底删除 \(erased) 项")
+            } else if case .trash = request, sources.count == 1, !changes.isEmpty {
+                let name = sources[0].url.lastPathComponent.replacingOccurrences(of: "\n", with: " ")
+                let label = name.count > 32 ? "\(name.prefix(18))…\(name.suffix(12))" : name
+                feedback("「\(label)」已移到废纸篓，可按 ⌘Z 撤销")
             } else if !changes.isEmpty {
                 feedback("已完成 \(changes.count) 项，可按 ⌘Z 撤销")
             }

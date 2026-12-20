@@ -344,6 +344,19 @@ struct DesktopHoverSettings: Codable, Equatable, Sendable {
     var enabled = true
     var delay = 380
     var accelerate = true
+    var size: DesktopPreviewSize = .roomy
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try values.decode(Bool.self, forKey: .enabled)
+        delay = try values.decode(Int.self, forKey: .delay)
+        accelerate = try values.decode(Bool.self, forKey: .accelerate)
+        let name = try values.decodeIfPresent(String.self, forKey: .size)
+        size = name.flatMap(DesktopPreviewSize.init(rawValue:)) ?? .roomy
+    }
+
     func milliseconds(continuing: Bool) -> Int { continuing && accelerate ? 110 : delay }
 }
 

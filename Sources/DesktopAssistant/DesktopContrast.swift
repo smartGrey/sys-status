@@ -28,7 +28,7 @@ struct DesktopLight: Equatable {
 
 struct DesktopInk: Equatable {
     enum Region: Hashable {
-        case header, more, arrow, recent, empty, add, remove, scroll, top, bottom
+        case header, more, arrow, recent, empty, add, remove, trash, scroll, top, bottom
         case file(String), overflow(String), divider(String), fold(String)
     }
     struct Key: Hashable {

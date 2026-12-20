@@ -395,6 +395,9 @@ private final class DesktopQuickPanel: StatusPanelWindow, NSWindowDelegate {
                 height: min(maxSize.height, max(contentMinSize.height, size.height))), under: anchor, on: screen)
     }
     func windowWillStartLiveResize(_ notification: Notification) { beginPinning?() }
+    func windowDidChangeScreen(_ notification: Notification) {
+        if let owner, let board = owner.quickBoard { owner.hoverPreview.revalidate(board) }
+    }
     func windowDidEndLiveResize(_ notification: Notification) {
         guard let owner else { return }
         var settings = owner.settings

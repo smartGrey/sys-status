@@ -147,6 +147,12 @@ struct DesktopSection {
         let row = rect(i)
         return NSRect(x: row.minX + 6, y: row.minY + 7, width: 40, height: 40)
     }
+    func trashButton(_ i: Int, in viewport: CGRect) -> CGRect? {
+        guard !group.collapsed, !entries[i].volume else { return nil }
+        let row = rect(i)
+        let button = CGRect(x: row.maxX - 31, y: row.midY - 13, width: 26, height: 26)
+        return body.contains(button) && viewport.contains(button) ? button : nil
+    }
     func visible(in viewport: NSRect) -> Range<Int> {
         let region = body.intersection(viewport)
         guard !region.isEmpty else { return 0..<0 }

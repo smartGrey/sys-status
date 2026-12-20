@@ -12,8 +12,10 @@ struct DesktopPreviewSource: Sendable {
     let folder: Bool
     let showHidden: Bool
     let scale: CGFloat
+    let targetSize: CGSize
 
-    init?(_ item: DesktopItem, root: URL, identity: DesktopStamp?, showHidden: Bool, scale: CGFloat) {
+    init?(_ item: DesktopItem, root: URL, identity: DesktopStamp?, showHidden: Bool, scale: CGFloat,
+          targetSize: CGSize = CGSize(width: 324, height: 320)) {
         let url = URL(fileURLWithPath: item.url.path, isDirectory: item.folder)
         guard let identity, let stamp = item.stamp, item.folder || stamp.regular,
             url.deletingLastPathComponent().standardizedFileURL.path == root.standardizedFileURL.path,
@@ -33,27 +35,28 @@ struct DesktopPreviewSource: Sendable {
         self.folder = item.folder
         self.showHidden = showHidden
         self.scale = scale
+        self.targetSize = targetSize
     }
 
     var key: NSString {
         let r = file.revision
-        return "\(file.stamp):\(r.seconds):\(r.nanos):\(r.size):\(scale):\(showHidden):\(file.url.path)" as NSString
+        return "\(file.stamp):\(r.seconds):\(r.nanos):\(r.size):\(scale):\(targetSize.width)x\(targetSize.height):\(showHidden):\(file.url.path)" as NSString
     }
 
-    func load() async -> DesktopPreviewContent? {
+    @concurrent func load(childLimit: Int) async -> DesktopPreviewContent? {
         guard !Task.isCancelled, (try? file.verify(checkContents: true)) != nil else { return nil }
         let url = file.url
         var content = DesktopPreviewContent()
         if folder {
             content.details = ["文件夹"]
-            content.children = children()
+            content.listing = children(limit: childLimit)
         } else {
             let ext = url.pathExtension.lowercased()
             content.details = [
                 ext.isEmpty ? "文件" : ext.uppercased(),
                 ByteCountFormatter.string(fromByteCount: file.revision.size, countStyle: .file),
             ]
-            let limit = Int(344 * scale)
+            let limit = Int(ceil(max(targetSize.width, targetSize.height) * scale))
             if type?.conforms(to: .image) == true,
                 let source = CGImageSourceCreateWithURL(url as CFURL, nil)
             {
@@ -122,10 +125,10 @@ struct DesktopPreviewSource: Sendable {
             ] as CFDictionary)
     }
 
-    func quickThumbnail(size: CGSize = CGSize(width: 324, height: 320)) async -> CGImage? {
+    func quickThumbnail() async -> CGImage? {
         // Quick Look cancels by request identity. Both closures use the same immutable request.
         nonisolated(unsafe) let request = QLThumbnailGenerator.Request(
-            fileAt: file.url, size: size,
+            fileAt: file.url, size: targetSize,
             scale: scale, representationTypes: .thumbnail)
         return await withTaskCancellationHandler {
             try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).cgImage
@@ -134,25 +137,30 @@ struct DesktopPreviewSource: Sendable {
         }
     }
 
-    private func children() -> [DesktopPreviewChild]? {
+    private func children(limit: Int) -> DesktopPreviewListing? {
         var options: FileManager.DirectoryEnumerationOptions = [
             .skipsSubdirectoryDescendants, .skipsPackageDescendants,
         ]
         if !showHidden { options.insert(.skipsHiddenFiles) }
-        guard
-            let enumerator = FileManager.default.enumerator(
-                at: file.url, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
-                options: options)
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]
+        var failed = false
+        guard let enumerator = FileManager.default.enumerator(
+            at: file.url, includingPropertiesForKeys: Array(keys), options: options,
+            errorHandler: { _, _ in failed = true; return false })
         else { return nil }
-        var names: [DesktopPreviewChild] = []
-        while !Task.isCancelled, names.count < 6, let child = enumerator.nextObject() as? URL {
-            let flags = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            names.append(
-                DesktopPreviewChild(
-                    name: child.lastPathComponent,
-                    folder: flags?.isDirectory == true && flags?.isSymbolicLink != true))
+        // Drain Foundation's transient URL and metadata objects as we scan large folders.
+        func nextChild() -> DesktopPreviewChild? {
+            guard let child = enumerator.nextObject() as? URL else { return nil }
+            let name = child.lastPathComponent
+            let flags = try? child.resourceValues(forKeys: keys)
+            let folder = flags?.isDirectory == true && flags?.isSymbolicLink != true && flags?.isPackage == false
+            return DesktopPreviewChild(name: name, folder: folder)
         }
-        return names
+        var listing = DesktopPreviewListing(limit: limit)
+        while !Task.isCancelled, let child = autoreleasepool(invoking: nextChild) {
+            if !DesktopIndex.isFinderRecord(child.name) { listing.insert(child) }
+        }
+        return failed || Task.isCancelled ? nil : listing
     }
 
     private func excerpt() -> String? {
@@ -179,12 +187,40 @@ struct DesktopPreviewSource: Sendable {
 struct DesktopPreviewChild: Sendable {
     let name: String
     let folder: Bool
+
+    func precedes(_ other: Self) -> Bool {
+        if folder != other.folder { return folder }
+        let order = name.localizedStandardCompare(other.name)
+        return order == .orderedSame ? name.utf8.lexicographicallyPrecedes(other.name.utf8) : order == .orderedAscending
+    }
+}
+
+/// Count every visible entry, but retain only the best screenful in display order.
+struct DesktopPreviewListing: Sendable {
+    let limit: Int
+    private(set) var count = 0
+    private(set) var children: [DesktopPreviewChild] = []
+
+    mutating func insert(_ child: DesktopPreviewChild) {
+        count += 1
+        guard limit > 0 else { return }
+        if children.count == limit, let last = children.last {
+            guard child.precedes(last) else { return }
+            children.removeLast()
+        }
+        var low = 0, high = children.count
+        while low < high {
+            let mid = (low + high) / 2
+            if child.precedes(children[mid]) { high = mid } else { low = mid + 1 }
+        }
+        children.insert(child, at: low)
+    }
 }
 
 struct DesktopPreviewContent: Sendable {
     var details: [String] = []
     var image: CGImage?
     var text: String?
-    var children: [DesktopPreviewChild]?
+    var listing: DesktopPreviewListing?
     var cost: Int { (image.map { $0.bytesPerRow * $0.height } ?? 0) + 8192 }
 }

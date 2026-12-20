@@ -271,12 +271,12 @@ struct DesktopPreferences: View {
 
     @State private var delayDraft: Double?
 
-    private func hoverOption(_ key: WritableKeyPath<DesktopHoverSettings, Bool>) -> Binding<Bool> {
+    private func hoverOption<Value>(_ key: WritableKeyPath<DesktopHoverSettings, Value>) -> Binding<Value> {
         Binding(get: { owner.settings.hover[keyPath: key] }, set: { value in
             var next = owner.settings
             next.hover[keyPath: key] = value
-            if owner.persist(next) {
-                owner.hoverPreview.cancel()
+            if next != owner.settings, owner.persist(next) {
+                if !next.hover.enabled { owner.hoverPreview.cancel() }
                 owner.redraw()
             }
         })
@@ -305,7 +305,16 @@ struct DesktopPreferences: View {
                     .help("预览打开后，停留 110 毫秒即可切换到下一个文件")
             }
             HStack {
-                Text("首次停留时间")
+                Text("预览大小").frame(width: 85, alignment: .leading)
+                Picker("预览大小", selection: hoverOption(\.size)) {
+                    ForEach(DesktopPreviewSize.allCases, id: \.self) { size in
+                        Text(size.title).tag(size)
+                    }
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 280, alignment: .leading)
+                    .help("桌面和状态栏面板共用，空间不足时自动缩小")
+            }.disabled(!owner.settings.hover.enabled)
+            HStack {
+                Text("首次停留时间").frame(width: 85, alignment: .leading)
                 Slider(value: delay, in: 150...1000, step: 10) { editing in
                     draggingDelay = editing
                     if !editing { saveDelay() }

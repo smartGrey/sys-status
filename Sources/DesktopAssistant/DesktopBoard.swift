@@ -90,6 +90,7 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
     var panelOffset: CGFloat = 0
     var hover = NSPoint(x: -1, y: -1)
     var down: NSPoint?
+    var trashPress: DesktopRow?
     var wallpaper = DesktopWallpaperClick()
     var toggleSystemDesktop: @MainActor () -> Void = DesktopWindow.toggleSystemDesktop
     weak var dismissingPress: NSEvent?
@@ -223,7 +224,10 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
 
     @objc private func keyChanged() {
         if window?.isKeyWindow == true { refreshSelectionPreview() }
-        else { controller?.hoverPreview.cancel(on: self) }
+        else {
+            cancelTrashPress()
+            controller?.hoverPreview.cancel(on: self)
+        }
     }
 
     override func becomeFirstResponder() -> Bool {
@@ -440,7 +444,13 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
         for section in sections {
             for i in section.visible(in: box) {
                 let visible = section.rect(i).intersection(section.body).intersection(box)
-                if !owner.settings.hover.enabled && !visible.isEmpty { addToolTip(visible, owner: self, userData: nil) }
+                let button = section.trashButton(i, in: box)
+                if let button { addToolTip(button, owner: self, userData: nil) }
+                if !owner.settings.hover.enabled && !visible.isEmpty {
+                    var label = visible
+                    if let button { label.size.width = button.minX - label.minX }
+                    addToolTip(label, owner: self, userData: nil)
+                }
                 if !filtering && section.group.ordinary
                     && (quick ? window?.isVisible == true : owner.desktopVisible)
                     && draggingGroup == nil && visible.height >= DesktopLayout.row - 1
@@ -458,7 +468,11 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
         userData data: UnsafeMutableRawPointer?
     ) -> String {
         guard let s = section(at: point), let i = s.index(at: point) else { return "" }
-        return s.entries[i].name
+        let name = s.entries[i].name
+        if trashHit(at: point) != nil {
+            return s.group.id == DesktopGroup.recent ? "将原文件「\(name)」移到废纸篓" : "将「\(name)」移到废纸篓"
+        }
+        return controller?.settings.hover.enabled == false ? name : ""
     }
     func freezeSearchLayout() {
         frozen = Dictionary(uniqueKeysWithValues: sections.map { ($0.group.id, $0.frame) })
@@ -645,6 +659,7 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
         guard controller?.menuTracking.isActive == false, !inLiveResize, down == nil,
             sourceIDs.isEmpty, incoming == nil else { return nil }
         if resizeHandle(at: point) != nil { return .columnResize }
+        if trashHit(at: point) != nil { return .pointingHand }
         if searchDragRect.contains(point) { return .openHand }
         if !search.isHidden, search.searchTextBounds.contains(search.convert(point, from: self)) { return .iBeam }
         if !editor.isHidden, editor.frame.contains(point) { return .iBeam }
@@ -660,6 +675,7 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
         BackgroundCursor.update(self, at: event.locationInWindow)
     }
     override func mouseExited(with event: NSEvent) {
+        cancelTrashPress()
         BackgroundCursor.end(self)
         updateHover(NSPoint(x: -1, y: -1))
     }
@@ -687,6 +703,14 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
     override func draw(_ dirtyRect: NSRect) { paint(dirtyRect) }
     override func resetCursorRects() {
         super.resetCursorRects()
+        if canShowTrash {
+            let box = boardBounds
+            for section in sections {
+                for i in section.visible(in: box) {
+                    if let button = section.trashButton(i, in: box) { addCursorRect(button, cursor: .pointingHand) }
+                }
+            }
+        }
         for s in sections where clickableTitle(s) {
             let title = s.title.intersection(boardBounds)
             guard !title.isEmpty else { continue }

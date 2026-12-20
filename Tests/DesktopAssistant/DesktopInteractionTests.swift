@@ -33,15 +33,15 @@ final class DesktopInteractionTests: XCTestCase {
     }
 
     private func mouse(_ type: NSEvent.EventType, _ board: DesktopBoard, _ point: CGPoint,
-                       flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+                       flags: NSEvent.ModifierFlags = [], clicks: Int = 1) throws -> NSEvent {
         try XCTUnwrap(NSEvent.mouseEvent(
             with: type, location: board.convert(point, to: nil), modifierFlags: flags, timestamp: 1,
-            windowNumber: board.window?.windowNumber ?? 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            windowNumber: board.window?.windowNumber ?? 0, context: nil, eventNumber: 1, clickCount: clicks, pressure: 1))
     }
 
-    private func click(_ board: DesktopBoard, _ point: CGPoint, flags: NSEvent.ModifierFlags = []) throws {
-        board.mouseDown(with: try mouse(.leftMouseDown, board, point, flags: flags))
-        board.mouseUp(with: try mouse(.leftMouseUp, board, point, flags: flags))
+    private func click(_ board: DesktopBoard, _ point: CGPoint, flags: NSEvent.ModifierFlags = [], clicks: Int = 1) throws {
+        board.mouseDown(with: try mouse(.leftMouseDown, board, point, flags: flags, clicks: clicks))
+        board.mouseUp(with: try mouse(.leftMouseUp, board, point, flags: flags, clicks: clicks))
     }
 
     private func key(_ board: DesktopBoard, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws {
@@ -331,12 +331,24 @@ extension DesktopInteractionTests {
         XCTAssertGreaterThan(panel.frame.height, 240)
         XCTAssertTrue(panel.ignoresMouseEvents)
         XCTAssertFalse(panel.canBecomeKey)
+        let originalWidth = panel.frame.width
+        var preferences = owner.settings
+        preferences.hover.size = .compact
+        XCTAssertTrue(owner.persist(preferences))
+        owner.redraw()
+        try await waitUntil { panel.frame.width == min(348, originalWidth) }
+        XCTAssertEqual(preview.presentedTiles.map(\.id), Array(ids.prefix(4)))
         let visible = try section(board)
         let pointer = CGPoint(x: visible.body.midX, y: visible.rect(4).midY)
         XCTAssertEqual(board.hoverItem(at: pointer)?.1.id, ids[4])
         board.updateHover(pointer)
         try await waitUntil { preview.showingHover && preview.presentedID == ids[4] }
         XCTAssertEqual(board.selection.count, 6)
+        preferences.hover.size = .roomy
+        XCTAssertTrue(owner.persist(preferences))
+        owner.redraw()
+        try await waitUntil { panel.frame.width >= originalWidth && preview.showingHover }
+        XCTAssertEqual(preview.presentedID, ids[4])
         board.updateHover(CGPoint(x: -1, y: -1))
         try await waitUntil { preview.presentedTiles.count == 4 }
         board.updateHover(pointer)
@@ -467,5 +479,204 @@ extension DesktopInteractionTests {
         XCTAssertEqual(board.selection, [recent.entries[3].id])
         XCTAssertEqual(board.selectionGroup, DesktopGroup.recent)
         XCTAssertFalse(board.recentExpanded)
+    }
+}
+
+extension DesktopInteractionTests {
+    private func hoverTrash(_ board: DesktopBoard, _ s: DesktopSection, _ index: Int) throws -> CGPoint {
+        let button = try XCTUnwrap(s.trashButton(index, in: board.boardBounds))
+        let point = CGPoint(x: button.midX, y: button.midY)
+        board.updateHover(point)
+        XCTAssertEqual(board.trashHit(at: point)?.item, s.entries[index])
+        return point
+    }
+
+    func testInlineTrashRepeatsInPlaceAndUndoesOneAtATime() async throws {
+        let owner = try fixture(6)
+        owner.awake = true
+        defer { owner.stop() }
+        let board = try XCTUnwrap(owner.surface?.board)
+        let s = try section(board)
+        let ids = s.entries.map(\.id)
+        let point = try hoverTrash(board, s, 1)
+        try click(board, point)
+        XCTAssertTrue(owner.busy)
+        XCTAssertNil(board.trashHit(at: point))
+        try await waitUntil { !owner.busy }
+        XCTAssertTrue(board.selection.isEmpty)
+        XCTAssertNil(owner.items[ids[1]])
+        XCTAssertEqual(board.trashHit(at: point)?.item.id, ids[2])
+        board.selectRow(.init(section: try section(board), index: 0))
+        try click(board, point, clicks: 2)
+        try await waitUntil { !owner.busy }
+        XCTAssertNil(owner.items[ids[2]])
+        XCTAssertEqual(board.selection, [ids[0]])
+        try key(board, 6, .command)
+        try await waitUntil { !owner.busy }
+        XCTAssertNotNil(owner.items[ids[2]])
+        XCTAssertNil(owner.items[ids[1]])
+        try key(board, 6, .command)
+        try await waitUntil { !owner.busy }
+        XCTAssertEqual(try section(board).entries.map(\.id), ids)
+    }
+
+    func testPanelTrashOnlyRemovesClickedSelectionAndWorksOnFilteredFolders() async throws {
+        let owner = try fixture(5)
+        owner.awake = true
+        defer { owner.stop() }
+        let folder = owner.root.appending(path: "文件夹")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        owner.apply(try DesktopIndex.read(owner.root, mounts: false, internalDisks: false))
+        let panel = DesktopBoard(owner: owner, quick: true)
+        owner.quickBoard = panel
+        owner.panelGroup = DesktopGroup.inbox
+        panel.search.stringValue = "row-"
+        panel.reload()
+        let s = try section(panel)
+        panel.selectRow(.init(section: s, index: 1))
+        panel.selectRow(.init(section: s, index: 3), extend: true)
+        try click(panel, hoverTrash(panel, s, 2))
+        try await waitUntil { !owner.busy }
+        XCTAssertEqual(panel.selection, [s.entries[1].id, s.entries[3].id])
+        XCTAssertEqual(panel.anchor, s.entries[3].id)
+        XCTAssertNil(owner.items[s.entries[2].id])
+        panel.search.stringValue = "文件夹"
+        panel.reload()
+        let result = try section(panel)
+        XCTAssertTrue(result.entries[0].folder)
+        try click(panel, hoverTrash(panel, result, 0))
+        try await waitUntil { !owner.busy }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertTrue(panel.selection.isEmpty)
+        owner.undo()
+        try await waitUntil { !owner.busy }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func testInlineTrashUsesClickedRecentOrderWithoutPreselection() async throws {
+        let owner = try fixture(6)
+        owner.awake = true
+        defer { owner.stop() }
+        let board = try XCTUnwrap(owner.surface?.board)
+        let s = try section(board)
+        let recent = try section(board, DesktopGroup.recent)
+        let item = recent.entries[2]
+        board.selectRow(.init(section: s, index: try XCTUnwrap(s.entries.firstIndex(of: item))))
+        let point = try hoverTrash(board, recent, 2)
+        XCTAssertEqual(board.view(board, stringForToolTip: 0, point: point, userData: nil), "将原文件「\(item.name)」移到废纸篓")
+        board.mouseDown(with: try mouse(.leftMouseDown, board, point))
+        XCTAssertEqual(board.selectionGroup, DesktopGroup.inbox)
+        board.mouseUp(with: try mouse(.leftMouseUp, board, point))
+        try await waitUntil { !owner.busy }
+        XCTAssertFalse(try section(board).entries.contains(item))
+        XCTAssertEqual(board.selectionGroup, DesktopGroup.recent)
+        XCTAssertEqual(board.selection, [recent.entries[3].id])
+    }
+
+    func testInlineTrashCancellationAndReplacement() throws {
+        let owner = try fixture(4)
+        owner.awake = true
+        defer { owner.stop() }
+        let board = try XCTUnwrap(owner.surface?.board)
+        let s = try section(board)
+        board.selectRow(.init(section: s, index: 0))
+        let point = try hoverTrash(board, s, 1)
+        board.mouseDown(with: try mouse(.leftMouseDown, board, point))
+        board.mouseDragged(with: try mouse(.leftMouseDragged, board, CGPoint(x: point.x - 35, y: point.y)))
+        board.mouseUp(with: try mouse(.leftMouseUp, board, point))
+        XCTAssertNil(board.trashPress)
+        XCTAssertFalse(owner.busy)
+        board.updateHover(point)
+        board.mouseDown(with: try mouse(.leftMouseDown, board, point))
+        try key(board, 53)
+        board.mouseUp(with: try mouse(.leftMouseUp, board, point))
+        XCTAssertFalse(owner.busy)
+        board.mouseDown(with: try mouse(.leftMouseDown, board, point))
+        let url = s.entries[1].url
+        try Data("replacement".utf8).write(to: url, options: .atomic)
+        board.mouseUp(with: try mouse(.leftMouseUp, board, point))
+        XCTAssertFalse(owner.busy)
+        XCTAssertEqual(try Data(contentsOf: url), Data("replacement".utf8))
+        XCTAssertEqual(board.selection, [s.entries[0].id])
+    }
+
+    func testInlineTrashGeometryAndAvailability() throws {
+        let owner = try fixture()
+        owner.awake = true
+        defer { owner.stop() }
+        var settings = owner.settings
+        settings.hover.enabled = false
+        XCTAssertTrue(owner.persist(settings))
+        let board = try XCTUnwrap(owner.surface?.board)
+        for zoom in [80, 100, 130, 180] {
+            owner.changeStyle { $0.zoom = zoom }
+            let s = try section(board)
+            let point = try hoverTrash(board, s, 1)
+            XCTAssertTrue(board.backgroundCursor(at: point) === NSCursor.pointingHand)
+            let button = try XCTUnwrap(board.hoveredTrashButton(s, 1))
+            XCTAssertEqual(button.width, 26)
+            XCTAssertEqual(button.maxX, s.body.maxX - 5)
+            XCTAssertEqual(button.midY, s.rect(1).midY)
+            let plus = try XCTUnwrap(s.plus(1))
+            XCTAssertFalse(button.intersects(plus))
+            board.updateHover(CGPoint(x: plus.midX, y: plus.midY))
+            XCTAssertEqual(board.plusIndex(s, board.hover), 1)
+            XCTAssertNil(board.hoveredTrashButton(s, 1))
+            board.updateHover(point)
+            board.scrolling = true
+            XCTAssertNil(board.trashHit(at: point))
+            board.scrolling = false
+            owner.protected = true
+            XCTAssertNil(board.trashHit(at: point))
+            owner.protected = false
+        }
+    }
+}
+
+extension DesktopInteractionTests {
+    func testTrashLayoutRendering() throws {
+        let owner = try fixture(0)
+        owner.awake = true
+        defer { owner.stop() }
+        let url = owner.root.appending(path: "产品设计评审记录与交互原型·桌面助手第三轮迭代_2026-12-20_v08_重要会议摘要与原始资料归档.pdf")
+        try Data().write(to: url)
+        owner.apply(try DesktopIndex.read(owner.root, mounts: false, internalDisks: false))
+        let item = try XCTUnwrap(owner.items.values.first)
+        owner.change {
+            $0.tags = [DesktopTag(name: "待评审", color: 0), DesktopTag(name: "项目资料", color: 1)]
+            $0.labels[item.id] = $0.tags.map(\.id)
+        }
+        let panel = DesktopBoard(owner: owner, quick: true)
+        owner.quickBoard = panel
+        owner.panelGroup = DesktopGroup.inbox
+        panel.setFrameSize(NSSize(width: 332, height: 500))
+        panel.reload()
+        let s = try section(panel)
+        panel.selectRow(.init(section: s, index: 0))
+        func render(_ rect: CGRect) throws -> [UInt8] {
+            let bitmap = try XCTUnwrap(panel.bitmapImageRepForCachingDisplay(in: rect))
+            panel.cacheDisplay(in: rect, to: bitmap)
+            let bytes = try XCTUnwrap(bitmap.bitmapData)
+            let width = bitmap.pixelsWide * bitmap.bitsPerPixel / 8
+            return (0..<bitmap.pixelsHigh).flatMap {
+                UnsafeBufferPointer(start: bytes + $0 * bitmap.bytesPerRow, count: width)
+            }
+        }
+        let row = s.rect(0)
+        let button = try XCTUnwrap(s.trashButton(0, in: panel.boardBounds))
+        let (trailing, labels) = row.divided(atDistance: row.maxX - button.minX + 20, from: .maxXEdge)
+        let original = try render(labels)
+        let end = try render(trailing)
+        panel.updateHover(CGPoint(x: row.midX, y: row.midY))
+        // The extra transparency layer can round individual color channels by a few levels.
+        let hovered = try render(labels)
+        XCTAssertEqual(hovered.count, original.count)
+        XCTAssertTrue(zip(original, hovered).allSatisfy { abs(Int($0) - Int($1)) <= 5 })
+        let faded = try render(trailing)
+        XCTAssertTrue(faded != end)
+        panel.updateHover(CGPoint(x: button.midX, y: button.midY))
+        XCTAssertTrue(try render(trailing) != faded)
+        panel.updateHover(CGPoint(x: -1, y: -1))
+        XCTAssertTrue(try render(trailing) == end)
     }
 }

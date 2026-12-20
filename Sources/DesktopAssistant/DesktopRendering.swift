@@ -19,9 +19,10 @@ extension DesktopBoard {
                 defer { self?.requested.remove(key) }
                 guard let root else { return }
                 let source = await Task.detached(priority: .utility) {
-                    DesktopPreviewSource(item, root: root, identity: identity, showHidden: false, scale: scale)
+                    DesktopPreviewSource(item, root: root, identity: identity, showHidden: false,
+                                         scale: scale, targetSize: CGSize(width: 72, height: 72))
                 }.value
-                guard let source, let cg = await source.quickThumbnail(size: CGSize(width: 72, height: 72)),
+                guard let source, let cg = await source.quickThumbnail(),
                     let self, controller?.items[item.id] == item else { return }
                 if thumbnails.count > 256 { thumbnails.removeAll() }
                 thumbnails[key] = NSImage(cgImage: cg, size: .zero)
@@ -103,13 +104,13 @@ extension DesktopBoard {
         fill(rect, tint.withAlphaComponent(0.23), radius: 4)
     }
 
-    private func symbol(_ name: String, x: CGFloat, y: CGFloat, reading: DesktopInk) {
+    private func symbol(_ name: String, x: CGFloat, y: CGFloat, reading: DesktopInk, tint: NSColor? = nil) {
         backing(CGRect(x: x - 7, y: y - 8, width: 14, height: 16), reading: reading)
         guard
             let icon = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(paletteColors: [reading.secondary(0.90)]))
+                .withSymbolConfiguration(.init(paletteColors: [tint ?? reading.secondary(0.90)]))
         else { return }
-        let w: CGFloat = name == "ellipsis" ? 15 : 13
+        let w: CGFloat = name == "ellipsis" || name == "trash" ? 15 : 13
         let scale = w / max(icon.size.width, icon.size.height)
         let width = icon.size.width * scale
         let height = icon.size.height * scale
@@ -117,6 +118,19 @@ extension DesktopBoard {
             in: NSRect(x: x - width / 2, y: y - height / 2, width: width, height: height), from: .zero,
             operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
+
+    private func drawTrashButton(_ frame: CGRect, reading: DesktopInk) {
+        var color = reading.secondary(0.72)
+        if frame.contains(hover) {
+            color = DesktopPalette.color(reading.dark ? 0xBB2328 : 0xFF9289)
+            fill(frame, DesktopPalette.color(0xFF5349, trashPress == nil ? 0.15 : 0.28), radius: frame.width / 2)
+        }
+        symbol("trash", x: frame.midX, y: frame.midY, reading: reading, tint: color)
+    }
+
+    private static let trashFade = CGGradient(
+        colorsSpace: CGColorSpaceCreateDeviceGray(), colors: [CGColor(gray: 0, alpha: 0), CGColor(gray: 0, alpha: 1)] as CFArray,
+        locations: nil)!
 
     private func drawRow(_ section: DesktopSection, index: Int, owner: DesktopAssistantController) {
         let row = section.rect(index)
@@ -172,6 +186,10 @@ extension DesktopBoard {
             outline.lineWidth = 0.5
             outline.stroke()
         }
+        // Keep the full layout. Fade only the labels and their backing, never the wallpaper or selection.
+        let button = hoveredTrashButton(section, index)
+        let context = NSGraphicsContext.current?.cgContext
+        if button != nil { context?.beginTransparencyLayer(in: row.insetBy(dx: -12, dy: -12), auxiliaryInfo: nil) }
         text(name, NSRect(x: x, y: y, width: w, height: h + 1), lines: two, reading: reading)
         let tagInk = reading.dark ? DesktopPalette.color(0x101C28) : NSColor.white
         var next = x
@@ -195,6 +213,17 @@ extension DesktopBoard {
         if tags.count > shown {
             let rect = CGRect(x: next, y: y + h, width: 40, height: 16)
             text("+\(tags.count - shown)", rect, size: 12, reading: ink(localInk(group, .overflow(item.id), in: rect), over: wash))
+        }
+        if let button, let context {
+            let end = button.minX - 4
+            context.saveGState()
+            context.setBlendMode(.destinationOut)
+            context.drawLinearGradient(
+                Self.trashFade, start: CGPoint(x: end - 16, y: row.midY), end: CGPoint(x: end, y: row.midY),
+                options: .drawsAfterEndLocation)
+            context.restoreGState()
+            context.endTransparencyLayer()
+            drawTrashButton(button, reading: ink(localInk(group, .trash, in: button), over: wash))
         }
     }
 

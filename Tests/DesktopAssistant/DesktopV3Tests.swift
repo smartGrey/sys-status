@@ -854,7 +854,8 @@ extension DesktopV3Tests {
         for x in [-1280, -300] {
             let group = CGRect(x: x, y: 150, width: 300, height: 614)
             let pointer = CGPoint(x: group.midX, y: 160)
-            let rect = DesktopHoverPreview.placement(CGSize(width: 344, height: 280), group: group,
+            let layout = DesktopPreviewLayout(preset: .roomy, group: group, screen: area, scale: 2)
+            let rect = layout.placement(CGSize(width: 344, height: 280), group: group,
                 pointer: pointer, anchor: pointer.y, in: area)
             XCTAssertTrue(area.contains(rect))
             XCTAssertFalse(rect.intersects(group))
@@ -873,13 +874,13 @@ extension DesktopV3Tests {
         func source(_ item: DesktopItem) throws -> DesktopPreviewSource {
             try XCTUnwrap(DesktopPreviewSource(item, root: owner.root, identity: owner.rootIdentity, showHidden: false, scale: 2))
         }
-        let folderContent = try await source(folder).load()
-        XCTAssertEqual(folderContent?.children?.map(\.name), ["inner"])
+        let folderContent = try await source(folder).load(childLimit: 10)
+        XCTAssertEqual(folderContent?.listing?.children.map(\.name), ["inner"])
         let original = try source(text)
         try Data(String(repeating: "中文", count: 10_000).utf8).write(to: text.url)
-        let stale = await original.load()
+        let stale = await original.load(childLimit: 0)
         XCTAssertNil(stale)
-        let content = try await source(text).load()
+        let content = try await source(text).load(childLimit: 0)
         XCTAssertEqual(content?.text?.count, 1500)
         try FileManager.default.removeItem(at: text.url)
         try FileManager.default.createSymbolicLink(at: text.url, withDestinationURL: dir)
@@ -982,7 +983,7 @@ extension DesktopV3Tests {
         for item in index.entries {
             let source = try XCTUnwrap(DesktopPreviewSource(item, root: owner.root, identity: index.identity,
                                                            showHidden: false, scale: 2))
-            let result = await source.load()
+            let result = await source.load(childLimit: 0)
             let thumb = try XCTUnwrap(result?.image)
             XCTAssertLessThanOrEqual(thumb.width, 688)
             XCTAssertGreaterThan(thumb.width, thumb.height)
@@ -1275,5 +1276,110 @@ extension DesktopV3Tests {
         XCTAssertNil(board.edgeTimer)
         board.mouseUp(with: try mouse(.leftMouseUp, origin))
         XCTAssertNil(board.marqueeSession)
+    }
+}
+
+extension DesktopV3Tests {
+    @MainActor
+    func testFolderPreviewRanksAllDirectChildrenBeforeTrimming() async throws {
+        let owner = try fixture(0, folders: 1)
+        let folder = try XCTUnwrap(owner.items.values.first)
+        let dir = folder.url
+        let manager = FileManager.default
+        for name in ["File 10.txt", "File 2.txt", ".hidden", ".DS_Store"] {
+            try Data().write(to: dir.appending(path: name))
+        }
+        for name in ["Dir 10", "Dir 2", "App.app"] {
+            let child = dir.appending(path: name)
+            try manager.createDirectory(at: child, withIntermediateDirectories: false)
+            try Data().write(to: child.appending(path: "nested"))
+        }
+        try manager.createSymbolicLink(at: dir.appending(path: "Alias"), withDestinationURL: dir.appending(path: "Dir 2"))
+        func read(_ limit: Int, hidden: Bool = false) async throws -> DesktopPreviewListing {
+            let source = try XCTUnwrap(DesktopPreviewSource(folder, root: owner.root, identity: owner.rootIdentity,
+                                                           showHidden: hidden, scale: 2))
+            let result = await source.load(childLimit: limit)
+            return try XCTUnwrap(result?.listing)
+        }
+        let all = try await read(30)
+        XCTAssertEqual(all.children.map(\.name), ["Dir 2", "Dir 10", "Alias", "App.app", "File 2.txt", "File 10.txt"])
+        XCTAssertEqual(all.children.filter(\.folder).map(\.name), ["Dir 2", "Dir 10"])
+        let limited = try await read(2)
+        XCTAssertEqual(limited.count, 6)
+        XCTAssertEqual(limited.children.map(\.name), ["Dir 2", "Dir 10"])
+        let hidden = try await read(30, hidden: true)
+        XCTAssertEqual(hidden.count, 7)
+        XCTAssertTrue(hidden.children.contains { $0.name == ".hidden" })
+        XCTAssertFalse(hidden.children.contains { $0.name == ".DS_Store" })
+    }
+
+    func testFolderPreviewBoundedPrefixIsIndependentOfEnumerationOrder() {
+        let input = (1...1500).map { DesktopPreviewChild(name: "项目 \($0)", folder: $0.isMultiple(of: 3)) }
+        var forward = DesktopPreviewListing(limit: 32)
+        var backward = DesktopPreviewListing(limit: 32)
+        for child in input { forward.insert(child) }
+        for child in input.reversed() { backward.insert(child) }
+        XCTAssertEqual(forward.count, 1500)
+        XCTAssertEqual(backward.children.map(\.name), forward.children.map(\.name))
+        XCTAssertEqual(forward.children.map(\.name), (1...32).map { "项目 \($0 * 3)" })
+    }
+
+    @MainActor
+    func testFolderPreviewUsesFullHeightBeforeReservingRemainder() throws {
+        let owner = try fixture(0, folders: 1)
+        let item = try XCTUnwrap(owner.items.values.first)
+        let layout = DesktopPreviewLayout(preset: .roomy, group: .zero,
+            screen: CGRect(x: -1651, y: 0, width: 1651, height: 1083), scale: 2)
+        let height = layout.maxHeight
+        XCTAssertEqual(height, 758)
+        func card(_ count: Int, item: DesktopItem) -> DesktopHoverCard {
+            var listing = DesktopPreviewListing(limit: DesktopHoverCard.candidateLimit(height: height))
+            for i in 0..<count { listing.insert(.init(name: "File \(i)", folder: false)) }
+            return DesktopHoverCard(item: item, content: .init(details: ["文件夹"], listing: listing),
+                                    icon: NSWorkspace.shared.icon(for: .folder), layout: layout)
+        }
+        let empty = card(0, item: item).fittedHost(maxHeight: height)
+        XCTAssertEqual(empty.rootView.visibleCount, 0)
+        let full = card(29, item: item)
+        let exact = NSHostingView(rootView: full).fittingSize.height
+        XCTAssertEqual(full.fittedHost(maxHeight: exact).rootView.visibleCount, 29)
+        let extra = card(30, item: item).fittedHost(maxHeight: exact)
+        XCTAssertLessThan(extra.rootView.visibleCount, 29)
+        XCTAssertLessThanOrEqual(extra.fittingSize.height, exact)
+        let long = DesktopItem(id: item.id, url: owner.root.appending(path: String(repeating: "目录名称", count: 12)),
+                               stamp: item.stamp, folder: true, hidden: false, added: item.added, modified: item.modified)
+        let large = card(500, item: long)
+        let shortScreen = large.fittedHost(maxHeight: 340)
+        let tallScreen = large.fittedHost(maxHeight: height)
+        XCTAssertGreaterThan(shortScreen.rootView.visibleCount, 0)
+        XCTAssertLessThan(shortScreen.rootView.visibleCount, tallScreen.rootView.visibleCount)
+        XCTAssertLessThanOrEqual(shortScreen.fittingSize.height, 340)
+        XCTAssertLessThanOrEqual(tallScreen.fittingSize.height, height)
+        XCTAssertEqual(tallScreen.rootView.remainingCount, 500 - tallScreen.rootView.visibleCount)
+    }
+
+    @MainActor
+    func testHoverMaterialMaskKeepsAllCornersTransparentOnResize() throws {
+        let panel = HoverPanel()
+        let material = try XCTUnwrap(panel.contentView as? NSVisualEffectView)
+        XCTAssertTrue(panel.hasShadow)
+        XCTAssertFalse(panel.isOpaque)
+        XCTAssertTrue(material.layer?.masksToBounds == true)
+        let mask = try XCTUnwrap(material.maskImage)
+        XCTAssertGreaterThanOrEqual(mask.capInsets.left, try XCTUnwrap(material.layer?.cornerRadius))
+        for size in [CGSize(width: 284, height: 758), CGSize(width: 344, height: 120)] {
+            panel.setContentSize(size)
+            let image = NSImage(size: size, flipped: false) { bounds in
+                mask.draw(in: bounds)
+                return true
+            }
+            let rep = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(image.tiffRepresentation)))
+            for x in [1, rep.pixelsWide - 2] {
+                for y in [1, rep.pixelsHigh - 2] {
+                    XCTAssertEqual(rep.colorAt(x: x, y: y)?.alphaComponent, 0)
+                }
+            }
+            XCTAssertEqual(rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)?.alphaComponent, 1)
+        }
     }
 }
