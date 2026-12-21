@@ -6,6 +6,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
     let stopwatch: StopwatchController
     private let preferences: StatusPreferences
     let systemStatus: SystemStatusController
+    private let prompts: PromptController
     private let desktop: DesktopAssistantController
     private let hearing: HearingController
     private let networkPanel = NetworkPanel()
@@ -48,6 +49,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
     init(dataDirectory: URL = AppDataFile.directory, defaults: UserDefaults = .standard) {
         localUpdates = LocalUpdateMenu(historyFile: AppDataFile.recentUpdates.url(in: dataDirectory))
         fileTools = FileToolsMenu(favoritesFile: AppDataFile.lineCountFavorites.url(in: dataDirectory))
+        prompts = PromptController(url: AppDataFile.prompts.url(in: dataDirectory))
         desktop = DesktopAssistantController(url: AppDataFile.desktop.url(in: dataDirectory),
                                              report: DesktopAssistantController.presentError)
         preferences = StatusPreferences(url: AppDataFile.preferences.url(in: dataDirectory))
@@ -91,7 +93,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
         }
         let switches: [StatusModule: NSMenuItem] = [.network: probes.menuItem, .hearing: hearing.menuItem,
                                                     .stopwatch: stopwatch.menuItem, .system: systemStatus.menuItem,
-                                                    .desktop: desktop.menuItem]
+                                                    .desktop: desktop.menuItem, .prompts: prompts.menuItem]
         for module in preferences.order { if let item = switches[module] { menu.addItem(item) } }
         menu.addItem(.separator())
         menu.addItem(systemSleep.item)
@@ -131,6 +133,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
         hearing.restore()
         systemStatus.restore()
         desktop.restore()
+        prompts.restore()
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
         center.addObserver(self, selector: #selector(systemWillPowerOff), name: NSWorkspace.willPowerOffNotification, object: nil)
@@ -160,7 +163,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
         let contents: [(StatusEntry.Region, PanelContent)] = [
             (.network, networkPanel.panelContent), (.stopwatch, stopwatch.panelContent),
             (.hearing, hearing.panelContent), (.system, systemStatus.panelContent),
-            (.desktop, desktop.panelContent)
+            (.desktop, desktop.panelContent), (.prompts, prompts.panelContent)
         ]
         for (region, content) in contents {
             let shell = StatusPanelShell(item: entry.item, content: content,
@@ -190,6 +193,8 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
             self?.hover.cancel()
             self?.panels[part]?.click(under: anchor, on: screen)
         }
+        prompts.enabledChanged = { [weak entry] in entry?.updatePrompts($0) }
+        prompts.keepOpen = { [weak self] in self?.panels[.prompts]?.keepPreviewOpen() }
         desktop.didUpdate = { [weak entry] enabled in entry?.updateDesktop(enabled) }
         desktop.keepPanelOpen = { [weak self] in self?.panels[.desktop]?.keepPreviewOpen() }
         desktop.hidePanel = { [weak self] in self?.panels[.desktop]?.hide() }
@@ -212,7 +217,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
             hearing?.usesShortcut(key) == true || stopwatch?.owner(of: key) != nil
         }
         hearing.shortcutConflict = { [weak stopwatch] key in
-            stopwatch?.owner(of: key).map { key.stopwatchLabel + " 已用于秒表" + $0.title }
+            return stopwatch?.owner(of: key).map { key.stopwatchLabel + " 已用于秒表" + $0.title }
         }
         stopwatch.hearingUsesShortcut = { [weak hearing] key in
             hearing?.usesShortcut(key) == true
@@ -349,6 +354,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
         OperationFeedback.deliver = nil
         setAudioFeedback(false)
         toast.hide()
+        prompts.stop()
         desktop.stop()
         statusEntry.removeForExit()
         // Runtime cleanup must not resize or repaint the removed status item.

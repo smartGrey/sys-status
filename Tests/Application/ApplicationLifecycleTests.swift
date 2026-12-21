@@ -20,7 +20,7 @@ final class ApplicationLifecycleTests: XCTestCase {
         XCTAssertNil(entry.region(.network, of: CGRect(x: 0, y: 0, width: 40, height: 24)))
         XCTAssertNotNil(entry.item.button?.image)
         let menu = try XCTUnwrap(coordinator.stopwatch.menuItem.menu)
-        XCTAssertEqual(menu.items.prefix(5).map(\.title), ["监听环境音", "网络状况", "StopWatch", "系统状态", "桌面助手"])
+        XCTAssertEqual(menu.items.prefix(6).map(\.title), ["监听环境音", "网络状况", "StopWatch", "系统状态", "桌面助手", "提示词助手"])
         XCTAssertFalse(menu.items.contains { $0.hasSubmenu && $0.representedObject is String })
         let settings = menu.indexOfItem(withTitle: "偏好设置")
         XCTAssertGreaterThan(settings, 0)

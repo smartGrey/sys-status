@@ -40,6 +40,12 @@ class StatusPanelWindow: NSPanel {
     var dismissPanel: (() -> Void)?
     var pinChanged: ((Bool) -> Void)?
     var protectsInteraction: () -> Bool = { false }
+    var hasActiveTextInput: Bool {
+        // AppKit keeps the first responder across orderOut. A reused hover
+        // preview can still reference the previous editor without receiving input.
+        isKeyWindow && (firstResponder as? NSTextView)?.isEditable == true
+    }
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     override func cancelOperation(_ sender: Any?) { dismissPanel?() }
@@ -155,7 +161,10 @@ final class PanelChrome: NSView {
     private let title: NSTextField
     private let accessory: NSView?
     private let leadingControl: NSView?
-    init(title: String, body: NSView, window: StatusPanelWindow, accessory: NSView? = nil, leadingControl: NSView? = nil) {
+    private let afterTitle: NSView?
+    init(title: String, body: NSView, window: StatusPanelWindow, accessory: NSView? = nil, leadingControl: NSView? = nil,
+         afterTitle: NSView? = nil) {
+        self.afterTitle = afterTitle
         self.leadingControl = leadingControl
         self.accessory = accessory
         self.body = body
@@ -174,6 +183,7 @@ final class PanelChrome: NSView {
         for view in [body, self.title, header, pin] { addSubview(view) }
         if let accessory { addSubview(accessory) }
         if let leadingControl { addSubview(leadingControl) }
+        if let afterTitle { addSubview(afterTitle) }
         self.title.isHidden = title.isEmpty
         window.pinChanged = { [weak pin] in pin?.update($0) }
         window.contentView = self
@@ -222,6 +232,12 @@ final class PanelChrome: NSView {
             titleRight = accessory.frame.minX
         }
         title.frame = NSRect(x: 16, y: header.frame.midY - 12, width: max(0, titleRight - 22), height: 20)
+        if let afterTitle {
+            title.frame.size.width = min(title.frame.width, title.intrinsicContentSize.width)
+            let start = title.frame.maxX + 20
+            let width = min(afterTitle.intrinsicContentSize.width, max(0, titleRight - start - 22))
+            afterTitle.frame = NSRect(x: start, y: header.frame.midY - 16, width: width, height: 30)
+        }
         if let leadingControl {
             let size = leadingControl.intrinsicContentSize
             leadingControl.frame = NSRect(x: 16, y: header.frame.midY - 2 - size.height/2, width: size.width, height: size.height)

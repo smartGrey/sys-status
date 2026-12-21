@@ -1,7 +1,7 @@
 import AppKit
 
 enum StatusModule: String, CaseIterable, Codable, Identifiable {
-    case hearing, network, stopwatch, system, desktop
+    case hearing, network, stopwatch, system, desktop, prompts
     var id: Self { self }
     var title: String {
         switch self {
@@ -10,6 +10,7 @@ enum StatusModule: String, CaseIterable, Codable, Identifiable {
         case .stopwatch: "秒表"
         case .system: "系统状态"
         case .desktop: "桌面助手"
+        case .prompts: "提示词助手"
         }
     }
 

@@ -560,6 +560,29 @@ final class StopwatchIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testHoverProtectsAnUnfinishedRenameUntilThePanelCloses() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let anchor = NSRect(x: screen.visibleFrame.midX, y: screen.visibleFrame.maxY, width: 70, height: 20)
+        try withStore { store in
+            let controller = StopwatchController(store: store)
+            controller.restore()
+            controller.setEnabled(true)
+            let entry = StatusEntry()
+            let shell = StatusPanelShell(item: entry.item, content: controller.panelContent)
+            defer { shell.stop(); controller.stopForExit(); entry.removeForExit() }
+            shell.show(under: anchor, on: screen)
+            let window = try XCTUnwrap(NSApp.windows.first { $0.isVisible && $0.title == "StopWatch" })
+            let body = try XCTUnwrap(window.contentView)
+            let row = try XCTUnwrap(view(body) { (_: StopwatchPanelRow) in true })
+            row.beginEditing()
+            XCTAssertTrue(shell.editing)
+            shell.hide()
+            shell.show(under: anchor, on: screen)
+            XCTAssertFalse(shell.editing)
+        }
+    }
+
+    @MainActor
     func testPanelEditingModeRejectionAndShortcutGuidance() throws {
         let app = NSApplication.shared
         try withStore { store in

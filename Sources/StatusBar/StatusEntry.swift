@@ -10,11 +10,12 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
     private var hearing: HearingPresentation?
     private var systemFace: SystemStatusFace?
     private var desktopIcon: NSImage?
+    private var promptIcon: NSImage?
     private var systemImage: NSImage?
     private var hearingImage: NSImage?
     private var appearanceObservation: NSKeyValueObservation?
     private var contrastObservation: NSObjectProtocol?
-    private var hearingAppearance: NSAppearance.Name?
+    private var iconAppearance: NSAppearance.Name?
     private var increasedContrast = false
     private var hearingTip: NSView.ToolTipTag?
 
@@ -46,13 +47,14 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         item.button?.setAccessibilityLabel(StatusModule.network.title)
     }
 
-    var isSplit: Bool { watch != nil || hearing != nil || systemFace != nil || desktopIcon != nil }
+    var isSplit: Bool { watch != nil || hearing != nil || systemFace != nil || desktopIcon != nil || promptIcon != nil }
     private var layout: StatusStripLayout {
         var widths: [Region: CGFloat] = [:]
         if networkEnabled { widths[.network] = face.width }
         widths[.hearing] = hearing.map { _ in StatusIconState.size.width }
         widths[.stopwatch] = watchWidth
         widths[.system] = systemFace?.width
+        widths[.prompts] = promptIcon?.size.width
         widths[.desktop] = desktopIcon?.size.width
         return StatusStripLayout(order: moduleOrder, widths: widths)
     }
@@ -82,10 +84,45 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         }
     }
 
+    static func promptGlyph() -> NSImage {
+        NSImage(size: NSSize(width: 19, height: 18), flipped: false) { bounds in
+            // Leave the text transparent so it follows the actual menu bar background.
+            let bubble = NSBezierPath(roundedRect: NSRect(x: 0.5, y: 3, width: 18, height: 13),
+                                      xRadius: 4, yRadius: 4)
+            bubble.move(to: NSPoint(x: 5, y: 3))
+            bubble.line(to: NSPoint(x: 5, y: 0.8))
+            bubble.curve(to: NSPoint(x: 6.2, y: 0.2), controlPoint1: NSPoint(x: 5, y: 0.1),
+                         controlPoint2: NSPoint(x: 5.6, y: -0.2))
+            bubble.line(to: NSPoint(x: 10, y: 3))
+            bubble.close()
+            bubble.windingRule = .evenOdd
+            for line in [NSRect(x: 4, y: 10.5, width: 11, height: 2),
+                         NSRect(x: 4, y: 6.5, width: 7, height: 2)] {
+                bubble.appendRoundedRect(line, xRadius: 1, yRadius: 1)
+            }
+            var transform = AffineTransform(translationByX: bounds.width, byY: 0.5)
+            transform.scale(x: -1, y: 1)
+            bubble.transform(using: transform)
+            NSColor.labelColor.withAlphaComponent(1).setFill()
+            bubble.fill()
+            return true
+        }
+    }
+
+    func updatePrompts(_ enabled: Bool) {
+        guard !removed, enabled != (promptIcon != nil) else { return }
+        promptIcon = enabled ? Self.promptGlyph() : nil
+        updateIconLayout()
+    }
+
     func updateDesktop(_ enabled: Bool) {
         guard !removed, enabled != (desktopIcon != nil) else { return }
         desktopIcon = enabled ? Self.desktopGlyph() : nil
-        observeHearingAppearance()
+        updateIconLayout()
+    }
+
+    private func updateIconLayout() {
+        observeIconAppearance()
         item.length = totalWidth
         configureInput()
         onModulesChanged?()
@@ -160,7 +197,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         hearing = next
         if layoutChanged {
             onModulesChanged?()
-            observeHearingAppearance()
+            observeIconAppearance()
             item.length = totalWidth
             configureInput()
         }
@@ -172,32 +209,33 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         if layoutChanged { self.layoutChanged() }
     }
 
-    private func observeHearingAppearance() {
+    private func observeIconAppearance() {
         let center = NSWorkspace.shared.notificationCenter
         appearanceObservation = nil
         if let contrastObservation { center.removeObserver(contrastObservation); self.contrastObservation = nil }
-        guard hearing != nil || desktopIcon != nil else { return }
-        hearingAppearance = NSApp.effectiveAppearance.name
+        guard hearing != nil || desktopIcon != nil || promptIcon != nil else { return }
+        iconAppearance = NSApp.effectiveAppearance.name
         increasedContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor in self?.refreshHearingAppearance() }
+            Task { @MainActor in self?.refreshIconAppearance() }
         }
         contrastObservation = center.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
                                                 object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshHearingAppearance() }
+            MainActor.assumeIsolated { self?.refreshIconAppearance() }
         }
     }
 
-    private func refreshHearingAppearance() {
-        guard hearing != nil || desktopIcon != nil else { return }
+    private func refreshIconAppearance() {
+        guard hearing != nil || desktopIcon != nil || promptIcon != nil else { return }
         let name = NSApp.effectiveAppearance.name
         let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         // Replica drawing can notify repeatedly without an actual appearance change.
-        guard name != hearingAppearance || contrast != increasedContrast else { return }
-        hearingAppearance = name
+        guard name != iconAppearance || contrast != increasedContrast else { return }
+        iconAppearance = name
         increasedContrast = contrast
         hearingImage = hearing?.icon.image()
         if desktopIcon != nil { desktopIcon = Self.desktopGlyph() }
+        if promptIcon != nil { promptIcon = Self.promptGlyph() }
         draw()
     }
 
@@ -252,6 +290,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         var images: [Region: NSImage] = [:]
         images[.network] = face.renderedImage
         images[.system] = systemImage
+        images[.prompts] = promptIcon
         images[.desktop] = desktopIcon
         images[.hearing] = hearingImage
         images[.stopwatch] = watchImage
@@ -326,6 +365,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
             case .stopwatch: "打开秒表面板"
             case .system: "打开系统状态"
             case .desktop: "打开桌面助手"
+            case .prompts: "打开提示词助手"
             }
             return NSAccessibilityCustomAction(name: name) { [weak self] in
                 guard let self, let (frame, screen) = location(at: nil) else { return false }
@@ -353,6 +393,7 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
             case .stopwatch: watch.map { "StopWatch，" + $0.accessibilityValue }
             case .system: systemFace?.spoken
             case .desktop: "桌面助手"
+            case .prompts: "提示词助手"
             }
         }
         button.setAccessibilityValue(parts.joined(separator: "。"))

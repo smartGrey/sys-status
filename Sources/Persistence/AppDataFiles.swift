@@ -8,6 +8,7 @@ enum AppDataFile: String {
     case stopwatch = "stopwatch.json"
     case hearing = "hearing.json"
     case volumeKeys = "volume-keys.json"
+    case prompts = "prompt-assistant.json"
     case desktop = "desktop-assistant.json"
     case systemStatus = "system-status.json"
 

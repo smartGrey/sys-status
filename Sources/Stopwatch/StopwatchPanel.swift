@@ -9,7 +9,7 @@ final class StopwatchPanel {
     private var anchor: NSRect = .zero
     private var screen: NSScreen?
     private var localMonitor: Any?
-    var isRecording: Bool { recording != nil }
+    var isEditing: Bool { recording != nil || content?.isRenaming == true }
     private var presentation: StopwatchPresentation?
     private var shortcutIssues: [StopwatchAction: String] = [:]
     private var hasSaveError = false

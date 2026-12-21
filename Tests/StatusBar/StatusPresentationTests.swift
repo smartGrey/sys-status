@@ -4,6 +4,39 @@ import XCTest
 
 final class StatusPresentationTests: XCTestCase {
     @MainActor
+    func testPromptGlyphUsesOpaqueInkAndTransparentText() throws {
+        for name in [NSAppearance.Name.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua] {
+            let mode = try XCTUnwrap(NSAppearance(named: name))
+            let icon = StatusEntry.promptGlyph()
+            XCTAssertEqual(icon.size, NSSize(width: 19, height: 18))
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 38, pixelsHigh: 36, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                bytesPerRow: 0, bitsPerPixel: 0))
+            bitmap.size = icon.size
+            let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+            mode.performAsCurrentDrawingAppearance {
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = context
+                icon.draw(in: NSRect(origin: .zero, size: icon.size))
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            let ink = try XCTUnwrap(bitmap.colorAt(x: 4, y: 16))
+            XCTAssertGreaterThan(ink.alphaComponent, 0.95)
+            let dark = mode.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            XCTAssertEqual(ink.redComponent, dark ? 1 : 0, accuracy: 0.15)
+            for y in [12, 20] {
+                let line = try XCTUnwrap(bitmap.colorAt(x: 23, y: y))
+                XCTAssertLessThan(line.alphaComponent, 0.05)
+            }
+            let leftOfShortLine = try XCTUnwrap(bitmap.colorAt(x: 14, y: 20))
+            XCTAssertGreaterThan(leftOfShortLine.alphaComponent, 0.95)
+            let rightTail = try XCTUnwrap(bitmap.colorAt(x: 26, y: 31))
+            XCTAssertGreaterThan(rightTail.alphaComponent, 0.95)
+        }
+    }
+
+    @MainActor
     func testFeedbackUsesOneCenteredClickThroughPanel() async throws {
         let screen = try XCTUnwrap(NSScreen.screens.first)
         let toast = OperationToast()

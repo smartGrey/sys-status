@@ -29,7 +29,7 @@ final class StopwatchController {
             return panel.show(under: anchor, on: screen, focus: focus)
         }, close: { [weak self] in self?.closePanel() },
         follow: { [weak self] anchor, screen in self?.panel.follow(anchor, on: screen) },
-        isEditing: { [weak self] in self?.panel.isRecording == true })
+        isEditing: { [weak self] in self?.panel.isEditing == true })
     }
 
     lazy var menuItem: StatusMenuToggleItem = {

@@ -11,7 +11,10 @@ final class StatusPanelShell {
     var containsEntry: (NSPoint) -> Bool = { _ in false }
     private(set) var opened = false
     private var waitingForWake: NSRect?
-    var editing: Bool { panel?.isVisible == true && (content.isEditing() || panel?.protectsInteraction() == true || (panel?.firstResponder as? NSTextView)?.isFieldEditor == true) }
+    var editing: Bool {
+        guard let panel, panel.isVisible else { return false }
+        return content.isEditing() || panel.protectsInteraction() || panel.hasActiveTextInput
+    }
     var previewing: Bool { anchor != nil && !opened && !isPinned }
     private let menuIsOpening: () -> Bool
     private var screens: [NSScreen] = []

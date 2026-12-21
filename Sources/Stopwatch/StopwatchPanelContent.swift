@@ -124,6 +124,7 @@ final class StopwatchPanelContent: StopwatchFlippedView {
         }
     }
 
+    var isRenaming: Bool { rows.contains(where: \.isEditing) }
     var editorHasMarkedText: Bool { rows.contains(where: \.editorHasMarkedText) }
 
     func beginEditing(_ id: UUID) { rows.first(where: { $0.id == id })?.beginEditing() }
