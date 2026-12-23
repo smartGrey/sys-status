@@ -1,80 +1,45 @@
 import Foundation
 
-struct PromptQuestion: Decodable, Sendable, Equatable {
-    let question: String
-    let options: [String]
-}
-
 struct PromptSession: Sendable {
-    let scope: PromptScope
+    private(set) var context: PromptContext
+    var scope: PromptScope { context.scope }
     private(set) var messages: [PromptMessage] = []
-    private var pending: String?
-    private var direct = false
     private var index: PromptIndex?
     private var names: [UUID: String] = [:]
     private var items: [String: PromptEntry] = [:]
     private var library = PromptLibrary([])
     private var advertised = Set<String>()
     private(set) var initialMatches: [String] = []
-    private var canBrowse = false
     private var report: @Sendable (PromptEvent) async -> Void
 
     enum Response: Sendable {
-        case question(PromptQuestion, PromptSession)
+        case question(PromptQuestion)
+        case reply(String)
         case finished(PromptResult)
     }
 
     init(_ scope: PromptScope, report: @escaping @Sendable (PromptEvent) async -> Void = { _ in }) throws {
-        self.scope = scope
-        self.report = report
-        messages = try scope.messages(catalog: "")
-        let remaining = scope.inputBudget - Self.cost(messages)
-        guard remaining > 0 else { throw PromptFailure.tooLarge }
-        let doc = scope.doc
-        guard scope.preset.library, !doc.entries.isEmpty else { return }
-        library = PromptLibrary(doc.entries)
-        guard !library.invalid else { throw PromptFailure.missingAsset }
-        let ordered = doc.entries.sorted { $0.id.uuidString < $1.id.uuidString }
-        var metadata: [UUID: String] = [:]
-        for tag in doc.tags {
-            let group = doc.groups.first { $0.id == tag.group }?.name ?? ""
-            metadata[tag.id] = group + "/" + tag.name
-        }
-        for item in ordered {
-            let key = item.id.uuidString
-            names[item.id] = ([key, item.title] + item.tags.compactMap { metadata[$0] }.sorted()).joined(separator: " ")
-            items[key] = item
-        }
-        var catalog = ""
-        let budget = min(32_000, max(0, remaining - 1200))
-        var used = 0
-        for item in ordered {
-            try Task.checkCancellation()
-            var body = ""
-            for part in item.blocks where part.enabled {
-                if !body.isEmpty && part.inline != true { body += "\n" }
-                body += part.source.map { "〔引用 \($0.uuidString)〕" } ?? part.text
-            }
-            let line = (names[item.id] ?? "") + "\n" + body + "\n\n"
-            used += PromptScope.tokens(line)
-            if used > budget { canBrowse = true; break }
-            catalog += line
-        }
-        if canBrowse {
-            index = PromptIndex(document: doc, entries: ordered, library: library)
-            let query = String((scope.instruction + " " + scope.text).prefix(1200))
-            let related = search(query, budget: min(8000, budget / 2))
-            messages = try scope.messages(catalog: "", dynamic: related)
-        } else {
-            messages = try scope.messages(catalog: catalog)
-        }
+        try self.init(context: PromptContext(scope), report: report)
     }
 
-    private static func cost(_ messages: [PromptMessage]) -> Int {
-        messages.reduce(0) { sum, message in
-            let bytes = (try? JSONEncoder().encode(message).count) ?? 0
-            return sum + (bytes + 2) / 3 + 8
+    private init(context: PromptContext, report: @escaping @Sendable (PromptEvent) async -> Void) throws {
+        self.context = context
+        self.report = report
+        messages = context.input.messages
+        guard context.compression == nil else { return }
+        guard PromptRequestInput.cost(messages) < scope.inputBudget else { throw PromptFailure.tooLarge }
+        guard let catalog = context.lookup else { return }
+        library = catalog.graph
+        for item in catalog.ordered {
+            names[item.id] = catalog.searchHeader(item)
+            items[item.id.uuidString] = item
         }
+        index = PromptIndex(document: scope.doc, entries: catalog.ordered, library: library, includeFolders: false)
+        let latest = scope.turn?.answers.last?.text ?? ""
+        let query = String((String(latest.prefix(400)) + " " + scope.instruction + " " + scope.text).prefix(1200))
+        let related = search(query, budget: context.searchBudget)
+        self.context.input.related = related
+        messages = self.context.input.messages
     }
 
     private mutating func search(_ query: String, budget: Int) -> String {
@@ -83,41 +48,75 @@ struct PromptSession: Sendable {
         for id in results.prefix(8) {
             guard let name = names[id], let text = library.bodies[id], left > 60 else { break }
             let header = name + "\n"
-            let body = String(text.prefix(min(1800, max(0, left - PromptScope.tokens(header)))))
-            let line = header + body + (body.count < text.count ? "…（可分段读取）" : "") + "\n\n"
-            let cost = PromptScope.tokens(line)
-            guard left >= cost else { continue }
-            output += line
-            left -= cost
-            advertised.insert(id.uuidString)
-            if let item = items[id.uuidString] { initialMatches.append(item.title) }
+            let suffix = "…（可分段读取）"
+            let room = left - PromptRequestInput.cost([.init(role: "tool", content: header + suffix + "\n\n")])
+            var length = min(1800, room)
+            while length > 0 {
+                let body = text.prefix(length)
+                let line = header + body + (body.endIndex < text.endIndex ? suffix : "") + "\n\n"
+                let cost = PromptRequestInput.cost([.init(role: "tool", content: line)])
+                // Escapes and multi-scalar characters can still exceed the estimate.
+                guard cost <= left else { length /= 2; continue }
+                output += line
+                left -= cost
+                advertised.insert(id.uuidString)
+                if let item = items[id.uuidString] { initialMatches.append(item.title) }
+                break
+            }
         }
         return output
     }
 
-    mutating func answer(_ text: String, finish: Bool) {
-        guard let id = pending else { return }
-        direct = finish
-        pending = nil
-        messages.append(.init(role: "tool", content: text, tool_call_id: id))
+    private func copiedMarker(_ text: String) -> Bool {
+        if scope.preset.library, text.contains(PromptCatalog.omission),
+           !scope.text.contains(PromptCatalog.omission), !scope.instruction.contains(PromptCatalog.omission) {
+            return true
+        }
+        guard !context.markers.isEmpty, text.contains("〔引用") else { return false }
+        return context.markers.contains { text.contains($0) && !scope.text.contains($0) && !scope.instruction.contains($0) }
     }
 
     func run(provider: any PromptProvider, key: String) async throws -> Response {
         var session = self
+        if let job = context.compression {
+            await report(.stage("正在压缩上下文"))
+            var digest: PromptDigest?
+            do {
+                digest = try await job.run(provider: provider, key: key)
+            } catch {
+                try Task.checkCancellation()
+                await report(.stage("压缩未完成，保留原有记忆"))
+            }
+            try Task.checkCancellation()
+            session = try PromptSession(context: PromptContext(scope, digest: digest, automatic: false), report: report)
+            if let digest { await report(.digest(digest)) }
+        }
+        if !session.initialMatches.isEmpty {
+            await report(.stage("检索到 " + session.initialMatches.joined(separator: "、")))
+        } else if !session.context.input.catalog.isEmpty || session.context.lookup != nil {
+            await report(.stage("已准备提示词库"))
+        }
+        await report(.stage("正在请求模型"))
         return try await session.advance(provider: provider, key: key)
     }
 
     private mutating func advance(provider: any PromptProvider, key: String) async throws -> Response {
-        var tools: [PromptTool] = [.compose]
-        if scope.preset.questions && !direct { tools.append(.ask) }
-        if canBrowse { tools += [.read, .search] }
+        var tools = context.tools
+        let initialCount = messages.count
         var corrected = false
         for _ in 0..<8 {
             try Task.checkCancellation()
-            guard Self.cost(messages) <= scope.inputBudget else { throw PromptFailure.tooLarge }
+            guard PromptRequestInput.cost(messages) <= scope.inputBudget else { throw PromptFailure.tooLarge }
+            let usage = try PromptContextUsage(context, tools: tools, extra: messages.dropFirst(initialCount))
+            await report(.context(usage))
+            try Task.checkCancellation()
             let reply = try await provider.complete(messages, tools: tools, key: key)
             try Task.checkCancellation()
-            guard let calls = reply.tool_calls, !calls.isEmpty else { throw PromptFailure.invalidReply }
+            guard let calls = reply.tool_calls, !calls.isEmpty else {
+                guard tools.contains(.reply), reply.role == "assistant", let text = reply.content?.promptTrimmed,
+                      !text.isEmpty else { throw PromptFailure.invalidReply }
+                return .reply(text)
+            }
             messages.append(reply)
             for call in calls {
                 guard let tool = PromptTool(rawValue: call.function.name), tools.contains(tool) else { throw PromptFailure.invalidReply }
@@ -125,19 +124,32 @@ struct PromptSession: Sendable {
                 let decoder = JSONDecoder()
                 var output: String
                 switch tool {
+                case .summarize:
+                    throw PromptFailure.invalidReply
+                case .reply:
+                    struct Reply: Decodable { let text: String }
+                    guard calls.count == 1, let reply = try? decoder.decode(Reply.self, from: data),
+                          !reply.text.promptTrimmed.isEmpty else { throw PromptFailure.invalidReply }
+                    return .reply(reply.text.promptTrimmed)
+                case .confirm:
+                    struct Review: Decodable { let summary: String }
+                    guard calls.count == 1, let review = try? decoder.decode(Review.self, from: data),
+                          !review.summary.promptTrimmed.isEmpty else { throw PromptFailure.invalidReply }
+                    return .question(.init(question: "还有要补充或调整的吗？", options: [],
+                                           context: review.summary.promptTrimmed, confirmation: true))
                 case .ask:
-                    guard calls.count == 1, let q = try? decoder.decode(PromptQuestion.self, from: data),
+                    struct Ask: Decodable { let question: String; let options: [String]; let context: String? }
+                    guard calls.count == 1, let q = try? decoder.decode(Ask.self, from: data),
                           !q.question.promptTrimmed.isEmpty, (q.options.isEmpty || (2...3).contains(q.options.count)),
                           Set(q.options).count == q.options.count, q.options.allSatisfy({ !$0.promptTrimmed.isEmpty })
                     else { throw PromptFailure.invalidReply }
-                    pending = call.id
-                    return .question(q, self)
+                    return .question(.init(question: q.question.promptTrimmed, options: q.options, context: q.context))
                 case .search:
                     struct Query: Decodable { let query: String }
                     guard let request = try? decoder.decode(Query.self, from: data), !request.query.promptTrimmed.isEmpty else { throw PromptFailure.invalidReply }
                     await report(.stage("搜索提示词库"))
                     initialMatches = []
-                    output = search(request.query, budget: min(6000, scope.inputBudget - Self.cost(messages) - 256))
+                    output = search(request.query, budget: min(6000, scope.inputBudget - PromptRequestInput.cost(messages) - 256))
                     if !initialMatches.isEmpty { await report(.stage("查阅 " + initialMatches.joined(separator: "、"))) }
                 case .read:
                     struct Read: Decodable { let ids: [String]; let offset: Int? }
@@ -146,7 +158,7 @@ struct PromptSession: Sendable {
                     let entries = request.ids.compactMap { items[$0] }
                     await report(.stage("读取 " + entries.map(\.title).joined(separator: "、")))
                     let offset = request.offset ?? 0
-                    let limit = max(1, min(12_000, scope.inputBudget - Self.cost(messages) - 256) / entries.count)
+                    let limit = max(1, min(12_000, scope.inputBudget - PromptRequestInput.cost(messages) - 256) / entries.count)
                     output = entries.map { item in
                         let text = (library.bodies[item.id] ?? "").dropFirst(offset)
                         return item.title + "\n" + String(text.prefix(limit)) + (text.count > limit ? "\n后续 offset=\(offset+limit)" : "")
@@ -155,14 +167,29 @@ struct PromptSession: Sendable {
                     guard calls.count == 1 else { throw PromptFailure.invalidReply }
                     do {
                         let proposal = try decoder.decode(PromptProposal.self, from: data)
+                        if let answer = scope.turn?.answers.last, answer.action == .supplement,
+                           scope.mode != .direct {
+                            let quote = proposal.authorization?.promptTrimmed ?? ""
+                            if quote.isEmpty || !answer.text.contains(quote) {
+                                tools.removeAll { $0 == .compose }
+                                output = "补充说明尚未确认，请用 confirm 核对更新后的要求。"
+                                break
+                            }
+                        }
                         await report(.stage("正在校验成稿"))
+                        if copiedMarker(proposal.text) {
+                            guard !corrected else { throw PromptFailure.invalidReply }
+                            corrected = true
+                            output = "请用 compose 重试。请将有用的内容直接写入正文，不要复制标记，也不要猜测已省略的内容。"
+                            break
+                        }
                         return .finished(try scope.applying(proposal))
                     } catch {
                         guard !corrected else { throw PromptFailure.invalidReply }
                         corrected = true
                         output = scope.preset.formattingOnly
-                            ? "请用 compose 重试。严格保留文字、图片、填空与 /goal，只改排版。"
-                            : "请用 compose 重试。保留图片与 /goal，fills 只能给结果中存在的字段赋值。选区外同名字段不能改值，请改用独立名称或正文。"
+                            ? "请用 compose 重试，只提交「编辑材料」JSON 中「正文」字段按本次要求整理后的 Markdown。保留未要求改变的原意，原样保留图片及其顺序和开头的 /goal。"
+                            : "请用 compose 重试。保留图片与 /goal，只提交范围内的正文。"
                     }
                 }
                 messages.append(.init(role: "tool", content: output, tool_call_id: call.id))

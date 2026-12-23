@@ -2,315 +2,345 @@ import SwiftUI
 
 @MainActor
 final class PromptAgent: ObservableObject {
-    @Published var instruction = ""
+    weak var inputView: PromptInputView?
+    @Published var instructionInput = PromptMessageInput()
+    @Published var noteInput = PromptMessageInput()
+
+    var instruction: String {
+        get { instructionInput.expanded }
+        set { instructionInput = PromptMessageInput(display: newValue) }
+    }
+    var note: String {
+        get { noteInput.expanded }
+        set { noteInput = PromptMessageInput(display: newValue) }
+    }
     @Published var question: PromptQuestion?
     @Published var choice: String?
-    @Published var note = ""
     @Published var busy = false
     @Published var message: String?
     @Published var steps: [String] = []
     @Published var started: Date?
     @Published var ended: Date?
-    private var session: PromptSession?
+    @Published private(set) var interrupted = false
+    @Published private(set) var requestUsage: PromptContextUsage?
+    @Published private(set) var pendingDigest: PromptDigest?
     private var run: Task<Void, Never>?
-    private var revision = 0
-    private var generation = UUID()
-    private var client: PromptAPIClient?
-    var active: Bool { busy || question != nil }
+    private var requestID: UUID?
+    private var turnID: UUID?
+    var active: Bool { busy || question != nil || interrupted }
 
-    func start(_ preset: PromptPreset, owner: PromptController) {
-        guard !active, let connection = owner.document.connection, owner.textView?.hasMarkedText() != true else { return }
-        do {
-            let scope = try PromptScope(owner.document, selection: owner.selection, preset: preset, instruction: instruction)
-            cancel()
-            let turn = PromptTurn(operation: preset.title, instruction: instruction)
-            let draft = owner.document.draftID
-            let id = generation
-            revision = owner.revision
-            started = Date()
-            let store = owner.usage
-            let report: @Sendable (PromptEvent) async -> Void = { [weak self] event in
-                if case .usage(let usage) = event {
-                    await store.record(usage, connection: connection, draft: draft, turn: turn.id)
-                } else { await self?.receive(event, id: id) }
-            }
-            client = .init(connection: connection, formatting: preset.formattingOnly, report: report)
-            owner.document.memory.append(turn)
-            steps = preset.formattingOnly ? [] : ["本稿已有 \(scope.doc.memory.count) 轮要求"]
-            advance(owner, scope: scope)
-        } catch { owner.issue = "请先写下需求或输入编辑指令" }
+    typealias Execute = @Sendable (PromptSession, PromptAPIClient) async throws -> PromptSession.Response
+    private let execute: Execute
+
+    init(execute: @escaping Execute = { session, client in
+        let key = try await Task.detached { try client.connection.credentials.read() }.value
+        try Task.checkCancellation()
+        return try await session.run(provider: client, key: key)
+    }) {
+        self.execute = execute
     }
 
-    private func receive(_ event: PromptEvent, id: UUID) {
-        guard generation == id else { return }
+    func restore(_ owner: PromptController) {
+        guard let turn = owner.document.memory.last, turn.status == .running, let work = turn.work else { return }
+        turnID = turn.id
+        question = work.question
+        interrupted = question == nil
+        if let selection = work.selection, !work.needsSelection {
+            let layout = owner.composition
+            if selection.length > 0, selection == layout.normalized(selection),
+               layout.rawRange(layout.displayRange(selection)) == selection {
+                owner.select(selection)
+            } else {
+                draftChanged(owner, textChanged: true)
+            }
+        }
+    }
+
+    func start(_ preset: PromptPreset, owner: PromptController) {
+        guard !active, owner.document.connection != nil, owner.textView?.hasMarkedText() != true,
+              inputView?.hasMarkedText() != true else { return }
+        let work = PromptTurn.Work(selection: owner.selection.length > 0 ? owner.selection : nil)
+        let turn = PromptTurn(operation: preset.title, instruction: instruction, status: .running, work: work)
+        submit(turn, to: owner, starting: true)
+    }
+
+    private func receive(_ event: PromptEvent, request: UUID) {
+        guard requestID == request else { return }
         switch event {
         case .stage(let text), .summary(let text):
             if steps.last != text { steps.append(text) }
+        case .context(let usage): requestUsage = usage
+        case .digest(let digest): pendingDigest = digest
         case .usage: break
         }
     }
 
-    func respond(_ owner: PromptController, skip: Bool = false, finish: Bool = false) {
-        let value = [choice, note.promptTrimmed].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
-        guard let question, !busy, skip || finish || !value.isEmpty else { return }
-        let answer = skip ? "这项留空，在成稿中设为填空，不要重复提问。" : (finish ? value + "\n直接成稿，不再提问，缺少的必要信息留为填空。" : value)
-        session?.answer(answer, finish: finish)
-        if let index = owner.document.memory.indices.last {
-            owner.document.memory[index].answers.append(.init(question: question.question, text: answer))
+    func draftChanged(_ owner: PromptController, textChanged: Bool) {
+        guard let turnID, let i = owner.document.memory.lastIndex(where: { $0.id == turnID }),
+              var work = owner.document.memory[i].work else { clear(); return }
+        if busy {
+            stopRequest()
+            interrupted = true
         }
-        advance(owner)
+        work.changed = true
+        if work.mode == .direct { work.mode = .review }
+        if textChanged && work.selection != nil { work.needsSelection = true }
+        if work != owner.document.memory[i].work { owner.document.memory[i].work = work }
     }
 
-    func cancel() {
-        generation = UUID()
+    // A replacement range must be chosen explicitly after the original text changed.
+    func useSelection(_ owner: PromptController) {
+        guard owner.selection.length > 0, let turnID,
+              let i = owner.document.memory.lastIndex(where: { $0.id == turnID }),
+              var work = owner.document.memory[i].work, work.needsSelection else { return }
+        work.selection = owner.selection
+        work.needsSelection = false
+        owner.document.memory[i].work = work
+    }
+
+    func retry(_ owner: PromptController) {
+        guard interrupted, let turn = owner.document.memory.last, turn.id == turnID else { return }
+        submit(turn, to: owner)
+    }
+
+    var answerText: String {
+        [choice, note.promptTrimmed].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    func respond(_ owner: PromptController, confirm: Bool = false) {
+        guard inputView?.hasMarkedText() != true else { return }
+        if let turn = answer(owner, confirm: confirm) { submit(turn, to: owner) }
+    }
+
+    func previewTurn(_ owner: PromptController) -> PromptTurn? {
+        if interrupted { return owner.document.memory.last }
+        return answer(owner, confirm: true, preview: true)
+    }
+
+    private func answer(_ owner: PromptController, confirm: Bool,
+                        preview: Bool = false) -> PromptTurn? {
+        let value = answerText
+        guard let question, !busy, var turn = owner.document.memory.last, turn.id == turnID,
+              var work = turn.work else { return nil }
+        let action: PromptTurn.Answer.Action?
+        if question.confirmation {
+            if !value.isEmpty {
+                action = .supplement
+                work.mode = work.changed ? .review : .normal
+            } else {
+                guard confirm else { return nil }
+                action = work.changed ? .recheck : .approved
+                work.mode = work.changed ? .review : .direct
+            }
+        } else {
+            guard preview || !value.isEmpty else { return nil }
+            action = nil
+            work.mode = .normal
+        }
+        turn.answers.append(.init(question: question.displayText, text: value,
+                                  action: action, options: question.options.isEmpty ? nil : question.options))
+        work.question = nil
+        turn.work = work
+        return turn
+    }
+
+    func cancel(_ owner: PromptController) {
+        let id = turnID
+        clear()
+        if let id { owner.document.setTurnStatus(.cancelled, for: id) }
+    }
+
+    private func stopRequest() {
+        requestID = nil
         run?.cancel()
         run = nil
-        session = nil
-        client = nil
+        requestUsage = nil
+        pendingDigest = nil
+        busy = false
+    }
+
+    func clear() {
+        stopRequest()
+        turnID = nil
+        interrupted = false
         question = nil
         choice = nil
         note = ""
         message = nil
-        busy = false
         started = nil
         ended = nil
         steps = []
     }
 
-    private func advance(_ owner: PromptController, scope: PromptScope? = nil) {
-        guard let client else { return }
+    private func client(for owner: PromptController, connection: PromptConnection, request: UUID,
+                        turn: UUID, formatting: Bool = false) -> PromptAPIClient {
+        let store = owner.usage, draft = owner.document.draftID
+        return PromptAPIClient(connection: connection, formatting: formatting) { [weak self] event in
+            if case .usage(let usage) = event {
+                await store.record(usage, connection: connection, draft: draft, turn: turn)
+            } else { await self?.receive(event, request: request) }
+        }
+    }
+
+    typealias Summarize = @Sendable (PromptCompaction, PromptAPIClient) async throws -> PromptDigest
+
+    func compact(_ owner: PromptController, using summarize: @escaping Summarize = { job, client in
+        let key = try await Task.detached { try client.connection.credentials.read() }.value
+        return try await job.run(provider: client, key: key)
+    }) {
+        guard !active, let connection = owner.document.connection, owner.document.canCompact else { return }
+        clear()
+        owner.issue = nil
+        let doc = owner.document, request = UUID()
+        requestID = request
+        started = Date()
+        busy = true
+        steps = ["正在压缩上下文"]
+        let client = client(for: owner, connection: connection, request: request, turn: request)
+        run = Task { [weak self, weak owner] in
+            do {
+                let job = await Task.detached { PromptCompaction(doc) }.value
+                try Task.checkCancellation()
+                guard let job else { throw PromptFailure.tooLarge }
+                let digest = try await summarize(job, client)
+                try Task.checkCancellation()
+                guard let self, let owner, requestID == request else { return }
+                guard owner.document.draftID == doc.draftID, digest.matches(owner.document.effectiveMemory)
+                else { throw PromptFailure.stale }
+                owner.document.digest = digest
+                message = "已压缩前 \(digest.count) 轮对话"
+                ended = Date()
+                requestID = nil
+                busy = false
+                run = nil
+            } catch {
+                guard !Task.isCancelled, let self, self.requestID == request else { return }
+                self.clear()
+                switch error as? PromptFailure {
+                case .tooLarge: owner?.issue = "早期对话超出模型容量，请换用更大上下文的模型"
+                case .invalidReply, .truncated, nil: owner?.issue = "未能生成有效摘要，已保留原有记忆"
+                default: owner?.issue = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func submit(_ turn: PromptTurn, to owner: PromptController, starting: Bool = false) {
+        guard let work = turn.work, let connection = owner.document.connection,
+              !work.needsSelection, owner.textView?.hasMarkedText() != true,
+              let preset = ([PromptPreset.custom] + PromptPreset.buttons).first(where: { $0.title == turn.title })
+        else { return }
+        let scope: PromptScope
+        do {
+            scope = try PromptScope(owner.document, selection: work.selection ?? .init(),
+                                    preset: preset, instruction: turn.instruction, turn: turn)
+        } catch {
+            owner.issue = work.selection == nil ? "请先写下需求或输入编辑指令" : "请重新选择要修改的内容"
+            return
+        }
+        if starting {
+            clear()
+            owner.document.memory.append(turn)
+            instruction = ""
+        } else {
+            guard let i = owner.document.memory.lastIndex(where: { $0.id == turn.id }) else { return }
+            owner.document.memory[i] = turn
+        }
+        let id = turn.id, request = UUID(), draft = owner.document.draftID
+        turnID = id
+        requestID = request
+        started = Date()
+        ended = nil
+        let client = client(for: owner, connection: connection, request: request, turn: id, formatting: preset.formattingOnly)
+        steps = preset.formattingOnly ? [] : ["本稿已有 \(scope.doc.effectiveMemory.count) 轮要求"]
         owner.issue = nil
         message = nil
         busy = true
+        interrupted = false
         question = nil
         choice = nil
         note = ""
-        let id = generation
-        let previous = session
-        let expected = revision
+        let execute = execute
+        let expected = owner.revision
         run = Task { [weak self, weak owner] in
             do {
-                let session: PromptSession
-                if let scope {
-                    let preparation = Task.detached(priority: .userInitiated) {
-                        try PromptSession(scope, report: client.report)
-                    }
-                    session = try await withTaskCancellationHandler(operation: { try await preparation.value },
+                let preparation = Task.detached(priority: .userInitiated) {
+                    try PromptSession(scope, report: client.report)
+                }
+                let session = try await withTaskCancellationHandler(operation: { try await preparation.value },
                                                                     onCancel: { preparation.cancel() })
-                    if !session.initialMatches.isEmpty {
-                        await client.report(.stage("检索到 " + session.initialMatches.joined(separator: "、")))
-                    } else if scope.preset.library && !scope.doc.entries.isEmpty {
-                        await client.report(.stage("已准备提示词库"))
-                    }
-                } else if let previous { session = previous }
-                else { throw PromptFailure.stale }
                 try Task.checkCancellation()
-                let key = try await Task.detached { try client.connection.credentials.read() }.value
+                let result = try await execute(session, client)
                 try Task.checkCancellation()
-                await client.report(.stage("正在请求模型"))
-                let result = try await session.run(provider: client, key: key)
-                try Task.checkCancellation()
-                guard let self, let owner, generation == id else { return }
-                guard owner.revision == expected, owner.textView?.hasMarkedText() != true else { throw PromptFailure.stale }
+                guard let self, let owner, requestID == request, owner.document.draftID == draft,
+                      let index = owner.document.memory.lastIndex(where: { $0.id == id }) else { return }
+                guard owner.revision == expected, owner.textView?.hasMarkedText() != true else {
+                    self.draftChanged(owner, textChanged: true)
+                    return
+                }
+                if let pendingDigest, pendingDigest.matches(owner.document.effectiveMemory) {
+                    owner.document.digest = pendingDigest
+                }
+                self.pendingDigest = nil
+                self.requestUsage = nil
                 self.busy = false
+                self.requestID = nil
+                self.run = nil
+                self.ended = Date()
                 switch result {
-                case .question(let question, let next):
-                    self.session = next
+                case .question(let question):
+                    var pending = work
+                    pending.question = question
+                    pending.changed = false
+                    pending.mode = .normal
+                    owner.document.memory[index].work = pending
                     self.question = question
+                case .reply(let text):
+                    self.turnID = nil
+                    var next = owner.document
+                    next.memory[index].feedback = .init(text: text, replyOnly: true)
+                    next.setTurnStatus(.completed, for: id)
+                    owner.document = next
                 case .finished(let result):
-                    self.session = nil
-                    self.client = nil
-                    self.instruction = ""
-                    self.ended = Date()
-                    guard owner.applyAgentResult(result) else {
+                    self.turnID = nil
+                    guard owner.applyAgentResult(result, turnID: id) else {
                         self.message = "原稿已合适，无需修改"
                         return
                     }
-                    if let view = owner.textView, let window = view.window, window.isKeyWindow {
+                    if !owner.find.focused, let view = owner.textView, let window = view.window, window.isKeyWindow {
                         window.makeFirstResponder(view)
                     }
                 }
             } catch {
-                guard !Task.isCancelled, let self, self.generation == id else { return }
-                self.cancel()
+                guard !Task.isCancelled, let self, self.requestID == request else { return }
+                self.clear()
+                owner?.document.setTurnStatus(.failed, for: id)
                 owner?.issue = (error as? PromptFailure)?.localizedDescription ?? PromptFailure.invalidReply.localizedDescription
             }
         }
     }
 }
 
-struct PromptAgentBar: View {
-    @ObservedObject var owner: PromptController
-    @ObservedObject var agent: PromptAgent
-    @State private var expanded = false
-    @FocusState private var answering: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            if agent.question == nil, let started = agent.started {
-                HStack {
-                    if agent.busy { ProgressView().controlSize(.small) }
-                    Button {
-                        expanded.toggle()
-                    } label: {
-                        TimelineView(.periodic(from: .now, by: 1)) { time in
-                            let seconds = max(0, Int((agent.ended ?? time.date).timeIntervalSince(started)))
-                            let status = agent.busy ? agent.steps.last ?? "正在准备" : agent.message ?? "已完成"
-                            Text("\(status) · \(seconds) 秒").lineLimit(1).truncationMode(.middle).monospacedDigit()
-                        }
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                    }.buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    if agent.busy { Button("取消") { agent.cancel() }.controlSize(.small) }
-                }
-                if expanded {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 5) {
-                            ForEach(Array(agent.steps.enumerated()), id: \.offset) { _, text in
-                                Text(text).textSelection(.enabled)
-                            }
-                        }.frame(maxWidth: .infinity, alignment: .leading)
-                    }.frame(maxHeight: 110).font(.caption).foregroundStyle(.secondary)
-                        .padding(.leading, 10).overlay(alignment: .leading) { Rectangle().fill(.tint.opacity(0.3)).frame(width: 2) }
-                }
-            }
-            if let q = agent.question {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(q.question).fontWeight(.medium).textSelection(.enabled)
-                        ForEach(q.options, id: \.self) { option in
-                            Button { agent.choice = agent.choice == option ? nil : option } label: {
-                                HStack(alignment: .firstTextBaseline, spacing: 7) {
-                                    Image(systemName: agent.choice == option ? "largecircle.fill.circle" : "circle").foregroundStyle(.tint)
-                                    Text(option).multilineTextAlignment(.leading)
-                                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                    }.padding(3)
-                }.frame(maxHeight: 108).fixedSize(horizontal: false, vertical: true)
-                TextField(q.options.isEmpty ? "输入回答" : "补充细节，或直接写自己的回答", text: $agent.note, axis: .vertical)
-                    .lineLimit(1...3).textFieldStyle(.roundedBorder)
-                    .focused($answering)
-                    .onAppear { if q.options.isEmpty { answering = true } }
-                    .onSubmit { agent.respond(owner) }
-                HStack {
-                    Button("取消") { agent.cancel() }.buttonStyle(.borderless)
-                    Spacer()
-                    Button("这项留空") { agent.respond(owner, skip: true) }
-                        .disabled(agent.choice != nil || !agent.note.promptTrimmed.isEmpty)
-                    Button("直接成稿") { agent.respond(owner, finish: true) }
-                    Button("继续") { agent.respond(owner) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                        .disabled(agent.choice == nil && agent.note.promptTrimmed.isEmpty)
-                }.controlSize(.small)
-            } else if !agent.busy {
-                HStack {
-                    if owner.selection.length > 0 {
-                        Button("选区 ×") { owner.select(.init(location: NSMaxRange(owner.selection), length: 0)) }
-                            .buttonStyle(.borderless).font(.caption)
-                    }
-                    TextField(owner.selection.length == 0 ? "描述需求，或告诉我想怎么改" : "只改选中内容",
-                              text: $agent.instruction, axis: .vertical)
-                        .textFieldStyle(.plain).lineLimit(1...4)
-                        .onSubmit { if !agent.instruction.promptTrimmed.isEmpty { agent.start(.custom, owner: owner) } }
-                    Button { agent.start(.custom, owner: owner) } label: {
-                        Image(systemName: "arrow.up.circle.fill").font(.system(size: 23)).foregroundStyle(.tint)
-                    }.buttonStyle(.plain).disabled(agent.instruction.promptTrimmed.isEmpty)
-                        .help(PromptPreset.custom.title).accessibilityLabel(PromptPreset.custom.title)
-                }
-            }
-            if agent.question == nil {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 5) { actions; Spacer(minLength: 4); options }
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 5) { actions }
-                        HStack(spacing: 5) { options }
-                    }
-                }.controlSize(.small).font(.caption)
-            }
-        }
-        .onChange(of: agent.started) { expanded = false }
-        .onChange(of: agent.ended) { expanded = false }
-        .padding(10)
-        .background(.background, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(.quaternary))
-        .padding(.horizontal, 12).padding(.vertical, 10)
-    }
-
-    @ViewBuilder private var actions: some View {
-        ForEach(PromptPreset.buttons) { preset in
-            Button(preset.title) { agent.start(preset, owner: owner) }
-                .buttonStyle(PromptActionStyle())
-                .disabled(agent.active || (owner.document.composition.raw.promptTrimmed.isEmpty &&
-                    (agent.instruction.promptTrimmed.isEmpty || preset.formattingOnly)))
-        }
-        PromptGoalButton(owner: owner).disabled(agent.active)
-    }
-
-    @ViewBuilder private var options: some View {
-        if let connection = owner.document.connection, let model = connection.model {
-            Menu {
-                ForEach(connection.models) { option in
-                    Button {
-                        update { $0.selected = option.id }
-                    } label: {
-                        if option.id == model.id { Label(option.title, systemImage: "checkmark") }
-                        else { Text(option.title) }
-                    }
-                }
-            } label: {
-                Text(model.title).lineLimit(1).truncationMode(.middle).frame(maxWidth: 112)
-            }.menuStyle(.borderlessButton).fixedSize().disabled(agent.active).help(connection.name + " · " + model.id)
-            if let effort = model.selectedEffort {
-                Menu {
-                    ForEach(model.capabilities.efforts) { value in
-                        Button(value.title) {
-                            update { c in
-                                if let i = c.models.firstIndex(where: { $0.id == c.selected }) { c.models[i].effort = value }
-                            }
-                        }
-                    }
-                } label: { Text("思考 · " + effort.title) }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(agent.active)
-            }
-        }
-        Button { owner.present(.memory) } label: {
-            HStack(spacing: 3) {
-                Image(systemName: "clock.arrow.circlepath")
-                Text("\(owner.document.memory.count)")
-            }
-        }.buttonStyle(.borderless).help("本稿记忆")
-        Button { owner.present(.usage) } label: { Image(systemName: "chart.bar") }
-            .buttonStyle(.borderless).help("用量统计")
-    }
-
-    private func update(_ change: (inout PromptConnection) -> Void) {
-        guard !agent.active, let i = owner.document.connections.firstIndex(where: { $0.id == owner.document.selectedConnection }) else { return }
-        change(&owner.document.connections[i])
-    }
-}
-
 extension PromptController {
     @discardableResult
-    func applyAgentResult(_ result: PromptResult) -> Bool {
-        let shape = PromptComposition(result.blocks)
-        let previous = document.values
-        let textChanged = shape.raw != document.composition.raw
-        guard textChanged || result.values != previous else { return false }
-        change(.ai) {
-            $0.draft = result.blocks
-            if !textChanged {
-                for i in $0.draft.indices { $0.draft[i].marks = nil }
+    func applyAgentResult(_ result: PromptResult, turnID: UUID) -> Bool {
+        guard result.blocks != document.draft else {
+            document.setTurnStatus(.completed, for: turnID)
+            return false
+        }
+        change(.ai(turnID)) {
+            if let note = result.note, !note.isEmpty, let i = $0.memory.lastIndex(where: { $0.id == turnID }) {
+                $0.memory[i].feedback = .init(text: note, replyOnly: false)
             }
-            $0.values = result.values
+            $0.setTurnStatus(.completed, for: turnID)
+            $0.draft = result.blocks
         }
-        if textChanged { showMarks = true }
-        let changedField = shape.atoms.first { atom in
-            guard case .field(let field) = atom.kind else { return false }
-            return previous[field.name] != result.values[field.name]
-        }
-        let target = (textChanged ? result.blocks.first?.marks?.first?.range.location : nil)
-            ?? changedField?.raw.location ?? shape.length
-        select(.init(location: target, length: 0), revealChange: textChanged)
+        showMarks = true
+        let shape = composition
+        let target = shape.spans.lazy.compactMap { span in
+            shape.blocks[span.index].marks?.first.map { span.range.location + $0.range.location }
+        }.first ?? shape.length
+        select(.init(location: target, length: 0), revealChange: true)
         return true
     }
 }

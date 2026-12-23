@@ -1,48 +1,5 @@
 import Foundation
 
-struct PromptField: Identifiable, Hashable {
-    var name: String
-    var fallback: String
-    var options: [String]
-    var id: String { name }
-
-    // Only names inside double braces are substitutions. Values are never parsed again.
-    static let expression = try! NSRegularExpression(pattern: #"\{\{([^{}\r\n]+)\}\}"#)
-    static func matches(_ text: String) -> [(NSRange, PromptField)] {
-        let source = text as NSString
-        return expression.matches(in: text, range: NSRange(location: 0, length: source.length)).compactMap { match in
-            let pieces = source.substring(with: match.range(at: 1)).components(separatedBy: "|")
-            let head = pieces[0].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            guard let name = head.first?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { return nil }
-            let options = pieces.dropFirst().map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-            return (match.range, Self(name: name, fallback: head.count == 2 ? String(head[1]) : "", options: options))
-        }
-    }
-
-    static func unique(in blocks: [PromptBlock]) -> [Self] {
-        var names = Set<String>()
-        return blocks.filter(\.enabled).flatMap { matches($0.text).map(\.1) }.filter { names.insert($0.name).inserted }
-    }
-
-    static func render(_ blocks: [PromptBlock], values: [String: String]) -> String {
-        var resolved = values
-        for field in unique(in: blocks) where resolved[field.name] == nil {
-            resolved[field.name] = field.fallback
-        }
-        var result = ""
-        for block in blocks where block.enabled {
-            let text = NSMutableString(string: block.text)
-            for (range, field) in matches(block.text).reversed() {
-                text.replaceCharacters(in: range, with: resolved[field.name] ?? "")
-            }
-            if text.length == 0 { continue }
-            if !result.isEmpty && block.inline != true { result += "\n" }
-            result += text as String
-        }
-        return result
-    }
-}
-
 extension String {
     var promptTrimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 }
@@ -62,9 +19,25 @@ struct PromptEntry: Codable, Identifiable, Equatable {
     var title = ""
     var blocks = [PromptBlock()]
     var tags = Set<UUID>()
+    var folderID: UUID?
     var created = Date()
     var updated = Date()
+    var allowsAIReference = true
     var sources: [UUID] { blocks.compactMap(\.source) }
+}
+
+extension PromptEntry {
+    init(from decoder: Decoder) throws {
+        let data = try decoder.container(keyedBy: CodingKeys.self)
+        id = try data.decode(UUID.self, forKey: .id)
+        title = try data.decode(String.self, forKey: .title)
+        blocks = try data.decode([PromptBlock].self, forKey: .blocks)
+        tags = try data.decode(Set<UUID>.self, forKey: .tags)
+        folderID = try data.decodeIfPresent(UUID.self, forKey: .folderID)
+        created = try data.decode(Date.self, forKey: .created)
+        updated = try data.decode(Date.self, forKey: .updated)
+        allowsAIReference = try data.decodeIfPresent(Bool.self, forKey: .allowsAIReference) ?? true
+    }
 }
 
 struct PromptGroup: Codable, Identifiable, Equatable {
@@ -85,7 +58,7 @@ struct PromptTag: Codable, Identifiable, Equatable {
 }
 
 enum PromptSort: String, CaseIterable, Codable {
-    case updated = "最近更新", created = "创建时间", title = "名称"
+    case updated = "最近更新", created = "创建时间", title = "名称", manual = "手动排序"
 }
 
 // Resolve the graph once per library revision. Newlines belong to the insertion
@@ -94,6 +67,8 @@ struct PromptLibrary: Sendable {
     private(set) var entries: [UUID: PromptEntry] = [:]
     private(set) var dates: [UUID: Date] = [:]
     private(set) var bodies: [UUID: String] = [:]
+    // Entries whose full, flattened text contains at least one manual-only passage.
+    private(set) var containsManualText = Set<UUID>()
     private(set) var invalid = false
 
     init(_ items: [PromptEntry]) {
@@ -123,6 +98,9 @@ struct PromptLibrary: Sendable {
                 date = max(date, updated)
             }
             guard block.enabled, !text.isEmpty else { continue }
+            if !entry.allowsAIReference || block.source.map(containsManualText.contains) == true {
+                containsManualText.insert(id)
+            }
             // Bound pathological expansions before allocating the concatenation.
             total += text.utf8.count
             guard total <= 64_000_000 else { invalid = true; return }
@@ -131,6 +109,11 @@ struct PromptLibrary: Sendable {
         }
         bodies[id] = raw
         dates[id] = date
+    }
+
+    func exposesTextOnRemoval(of id: UUID, in parent: PromptEntry) -> Bool {
+        parent.allowsAIReference && containsManualText.contains(id) &&
+            parent.blocks.contains { $0.enabled && $0.source == id }
     }
 
     func circularChoices(for id: UUID) -> Set<UUID> {
@@ -154,31 +137,69 @@ struct PromptDocument: Codable, Sendable {
     var pictures: [String: String]?
     var sort = PromptSort.updated
     var entries: [PromptEntry] = []
+    var folders: [PromptFolder]?
+    var manualOrder: [UUID]?
+    var foldedFolders: Set<UUID>?
     var groups: [PromptGroup] = []
     var tags: [PromptTag] = []
     var draft: [PromptBlock] = []
-    var values: [String: String] = [:]
     var recovered: [PromptBlock] = []
     var connections: [PromptConnection] = []
     var selectedConnection: UUID?
     var instructions = PromptInstructions()
-    var memory: [PromptTurn] = []
-    var draftID = UUID()
+    var quickShortcut: ShortcutBinding?
+    var memory: [PromptTurn] = [] {
+        didSet { validateDigest() }
+    }
+    var draftID = UUID() {
+        didSet { if draftID != oldValue { digest = nil } }
+    }
+    var digest: PromptDigest?
+
+    mutating func validateDigest() {
+        if let digest, !digest.matches(effectiveMemory) { self.digest = nil }
+    }
+
+    var canCompact: Bool {
+        effectiveMemory.count > (digest?.count ?? 0) + PromptDigest.recent
+    }
+
+    var effectiveMemory: [PromptTurn] { memory.filter(\.isEffective) }
+
+    mutating func setTurnStatus(_ status: PromptTurn.Status, for id: UUID) {
+        // Removing a turn is permanent, even if its edit is later redone.
+        guard let index = memory.lastIndex(where: { $0.id == id }) else { return }
+        if status == .cancelled, let q = memory[index].work?.question {
+            let content = ([q.displayText] + q.options).joined(separator: "\n")
+            memory[index].feedback = .init(text: content, replyOnly: false)
+        }
+        memory[index].status = status
+        if status != .running { memory[index].work = nil }
+    }
 
     var connection: PromptConnection? {
         connections.first { $0.id == selectedConnection && $0.model != nil }
     }
 
-    func references(_ id: UUID) -> [PromptEntry] {
-        entries.filter { $0.sources.contains(id) }
+    var contextCapacity: Int? {
+        guard let capacity = connection?.model?.capabilities.context, capacity > 0 else { return nil }
+        return capacity
     }
 
-    func resolved(_ item: PromptEntry) -> [PromptBlock] {
-        let library = PromptLibrary(entries)
-        return item.blocks.map { part in
-            PromptBlock(text: part.source.flatMap { library.bodies[$0] } ?? part.text,
-                        enabled: part.enabled, inline: part.inline)
-        }
+    func impact(of id: UUID, in graph: PromptLibrary, additional: [PromptEntry] = []) -> String {
+        let impact = PromptImpact(id, document: self, graph: graph)
+        var lines = [String]()
+        if !impact.direct.isEmpty { lines.append("直接引用　" + impact.direct.map(\.title).joined(separator: "、")) }
+        if !impact.indirect.isEmpty { lines.append("间接引用　" + impact.indirect.map(\.title).joined(separator: "、")) }
+        let affected = Set([id] + (impact.direct + impact.indirect).map(\.id))
+        let unsaved = additional.filter { !affected.contains($0.id) }
+        if !unsaved.isEmpty { lines.append("编辑中　" + unsaved.map(\.title).joined(separator: "、")) }
+        if impact.draft || !impact.via.isEmpty { lines.append("当前草稿") }
+        return lines.joined(separator: "\n")
+    }
+
+    func references(_ id: UUID) -> [PromptEntry] {
+        entries.filter { $0.sources.contains(id) }
     }
 
     func effectiveUpdate(_ entry: PromptEntry) -> Date {
@@ -193,7 +214,10 @@ struct PromptDocument: Codable, Sendable {
             copy.created = entries[index].created
             var original = entries[index]
             original.updated = now
-            guard original != copy else { return }
+            original.folderID = copy.folderID
+            if original == copy { copy.updated = entries[index].updated }
+            if entries[index].folderID != copy.folderID { manualOrder?.removeAll { $0 == copy.id } }
+            guard entries[index] != copy else { return }
             entries[index] = copy
         } else {
             copy.created = now
@@ -203,14 +227,13 @@ struct PromptDocument: Codable, Sendable {
 
     mutating func remove(_ entry: PromptEntry) {
         guard let text = PromptLibrary(entries).bodies[entry.id] else { return }
-        for i in entries.indices {
-            for j in entries[i].blocks.indices where entries[i].blocks[j].source == entry.id {
-                entries[i].blocks[j].source = nil
-                entries[i].blocks[j].text = text
-                entries[i].updated = Date()
-            }
+        for i in entries.indices where entries[i].sources.contains(entry.id) {
+            entries[i].blocks.materialize(entry.id, text: text)
+            entries[i].updated = Date()
         }
+        draft.materialize(entry.id, text: text)
         entries.removeAll { $0.id == entry.id }
+        manualOrder?.removeAll { $0 == entry.id }
     }
 
     func matches(search: String, filter: Set<UUID>, requiringAll: Set<UUID> = [],
@@ -223,14 +246,16 @@ struct PromptDocument: Codable, Sendable {
             }
         }
         let graph = library ?? PromptLibrary(entries)
+        let order = sort == .manual ? manualPositions : [:]
         let dates = results.map { item -> (PromptEntry, Date) in
             switch sort {
             case .updated: (item, graph.dates[item.id] ?? item.updated)
             case .created: (item, item.created)
-            case .title: (item, .distantPast)
+            case .title, .manual: (item, .distantPast)
             }
         }
         let sorted = dates.sorted { a, b in
+            if sort == .manual { return order[a.0.id, default: .max] < order[b.0.id, default: .max] }
             if a.1 != b.1 { return a.1 > b.1 }
             let comparison = a.0.title.localizedStandardCompare(b.0.title)
             return comparison == .orderedSame ? a.0.id.uuidString < b.0.id.uuidString : comparison == .orderedAscending
@@ -266,13 +291,30 @@ struct PromptDocument: Codable, Sendable {
 
     func validate() throws {
         func unique<T: Identifiable>(_ array: [T]) -> Bool { Set(array.map(\.id)).count == array.count }
+        let library = PromptLibrary(entries)
         guard version == 2, size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
-              unique(entries), unique(draft), unique(tags), unique(groups), unique(memory), unique(connections),
+              unique(entries), validFolders, unique(draft), unique(tags), unique(groups), unique(memory), unique(connections),
               connections.allSatisfy({ unique($0.models) && $0.model != nil && $0.baseURL != nil }),
               selectedConnection == nil || connection != nil,
-              draft.allSatisfy({ $0.source == nil && $0.enabled }),
+              draft.allSatisfy({ $0.enabled && ($0.source.map(library.bodies.keys.contains) ?? true) }),
               entries.allSatisfy({ !$0.blocks.isEmpty && unique($0.blocks) }),
               tags.allSatisfy({ tag in groups.contains { $0.id == tag.group } }),
-              !PromptLibrary(entries).invalid else { throw CocoaError(.fileReadCorruptFile) }
+              !library.invalid else { throw CocoaError(.fileReadCorruptFile) }
+    }
+}
+
+struct PromptImpact: Equatable {
+    let direct: [PromptEntry]
+    let indirect: [PromptEntry]
+    let draft: Bool
+    let via: [PromptEntry]
+
+    init(_ id: UUID, document: PromptDocument, graph: PromptLibrary) {
+        let affected = graph.circularChoices(for: id)
+        direct = document.references(id)
+        indirect = document.entries.filter { $0.id != id && affected.contains($0.id) && !$0.sources.contains(id) }
+        let sources = Set(document.draft.compactMap(\.source))
+        draft = sources.contains(id)
+        via = (direct + indirect).filter { sources.contains($0.id) }
     }
 }

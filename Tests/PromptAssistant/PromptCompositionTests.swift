@@ -19,10 +19,10 @@ final class PromptCompositionTests: XCTestCase {
         }
     }
 
-    func testVisibleOffsetsAndAtomicFields() throws {
+    func testVisibleOffsetsAndAtomicPictures() throws {
         let doc = PromptComposition([.init(text: "🍏字{{项目}}⟦图:A-B⟧"), .init(text: "隐藏", enabled: false), .init(text: "{{项目}}")])
-        XCTAssertEqual(doc.atoms.map(\.display), [3,4,6])
-        XCTAssertEqual(doc.displayRange(doc.full).length, 7)
+        XCTAssertEqual(doc.atoms.map(\.display), [9])
+        XCTAssertEqual(doc.displayRange(doc.full).length, 17)
         for atom in doc.atoms {
             XCTAssertEqual(doc.rawRange(.init(location: atom.display, length: 1)), atom.raw)
             XCTAssertEqual(doc.displayRange(atom.raw).length, 1)
@@ -30,19 +30,20 @@ final class PromptCompositionTests: XCTestCase {
         XCTAssertEqual(doc.rawRange(doc.displayRange(doc.full)), doc.full)
     }
 
-    func testIndependentInsertionAndEditing() throws {
+    func testInlineInsertionAndEditingAfterLink() throws {
         var doc = PromptDocument()
         let a = PromptEntry(title: "甲", blocks: [.init(text:"甲乙丙丁")])
         let b = PromptEntry(title: "乙", blocks: [.init(text:"中间")])
         doc.entries = [a,b]
-        doc.draft = doc.resolved(a)
-        doc.draft = doc.composition.splice(.init(location:2,length:0), with:doc.resolved(b))
+        doc.draft = a.blocks
+        let layout = PromptComposition(doc.draft, library: PromptLibrary(doc.entries))
+        doc.draft = layout.splice(.init(location: 2, length: 0), with: [.init(source: b.id)])
         try doc.validate()
         XCTAssertEqual(doc.composition.raw, "甲乙中间丙丁")
-        XCTAssertTrue(doc.draft.compactMap(\.source).isEmpty)
+        XCTAssertEqual(doc.draft.compactMap(\.source), [b.id])
         doc.type("末尾", in:.init(location:5,length:1))
         XCTAssertEqual(doc.composition.raw, "甲乙中间丙末尾")
-        XCTAssertEqual(doc.resolved(a).first?.text, "甲乙丙丁")
+        XCTAssertEqual(doc.entries[0].blocks.first?.text, "甲乙丙丁")
     }
 
     func testCharacterLevelDiff() {
@@ -192,9 +193,9 @@ final class PromptCompositionTests: XCTestCase {
         var block = PromptBlock(text: old)
         block.revise(.init(location: 0, length: old.utf16.count), to: new)
         XCTAssertEqual(block.text, new)
-        XCTAssertEqual(block.marks?.compactMap(\.removed), [a, "{{旧字段}}"])
+        XCTAssertEqual(block.marks?.compactMap(\.removed), [a, "旧"])
         let additions = block.marks?.filter { $0.removed == nil }.map { (new as NSString).substring(with: $0.range) }
-        XCTAssertEqual(additions, [b, "{{新字段}}"])
+        XCTAssertEqual(additions, [b, "新"])
     }
 
     func testOlderDocumentLoadsAndRoundTrips() throws {
@@ -214,7 +215,7 @@ final class PromptCompositionTests: XCTestCase {
         XCTAssertEqual(next.pictures, doc.pictures)
     }
 
-    @MainActor func testCopySelectionGoalFieldsAndUndo() throws {
+    @MainActor func testCopySelectionGoalLiteralBracesAndUndo() throws {
         let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
         owner.restore()
         defer { owner.stop() }
@@ -225,11 +226,10 @@ final class PromptCompositionTests: XCTestCase {
         XCTAssertTrue(owner.copyDraft(to: board))
         XCTAssertEqual(board.string(forType: .string), "中文🍏")
         owner.select(.init(location: 4, length: 0))
-        XCTAssertFalse(owner.copyDraft(to: board))
-        owner.document.values["项目"] = "周视图"
+        XCTAssertTrue(owner.copyDraft(to: board))
         owner.toggleGoal()
         XCTAssertTrue(owner.copyDraft(to: board))
-        XCTAssertEqual(board.string(forType: .string), "/goal 中文🍏周视图")
+        XCTAssertEqual(board.string(forType: .string), "/goal 中文🍏{{项目}}")
         owner.toggleGoal()
         XCTAssertEqual(owner.document.composition.raw, "中文🍏{{项目}}")
         owner.undoDraft()
@@ -237,7 +237,7 @@ final class PromptCompositionTests: XCTestCase {
         owner.redoDraft()
         XCTAssertFalse(owner.goal)
         let before = owner.document.draft
-        owner.change(.ai) { $0.draft[0].revise(.init(location: 0, length: 2), to: "说明") }
+        owner.change(.ai(UUID())) { $0.draft[0].revise(.init(location: 0, length: 2), to: "说明") }
         XCTAssertTrue(owner.history.canUndoAI)
         owner.undoDraft()
         XCTAssertEqual(owner.document.draft, before)
@@ -301,7 +301,7 @@ final class PromptCompositionTests: XCTestCase {
         let manager = try XCTUnwrap(view.layoutManager)
         let container = try XCTUnwrap(view.textContainer)
         let ordinary = manager.defaultLineHeight(for: .systemFont(ofSize: 16)) + 7
-        for text in ["正文\n\n有{{填空}}的行\n末行", "正文\n\n有{{填空}}的行\n末行\n"] {
+        for text in ["正文\n\n有⟦图:ABC⟧的行\n末行", "正文\n\n有⟦图:ABC⟧的行\n末行\n"] {
             var block = PromptBlock(text: "")
             block.revise(.init(), to: text)
             owner.document.draft = [block]
@@ -375,7 +375,7 @@ final class PromptCompositionTests: XCTestCase {
         let header = "已确定：\n\n", deleted = "- 自用工具。\n", kept = "- 在浏览器里打开。"
         owner.type(header + deleted + kept, range: .init())
         let scope = try PromptScope(owner.document, selection: .init(), preset: .custom, instruction: "删掉第一项")
-        XCTAssertTrue(try owner.applyAgentResult(scope.applying(.init(text: header + kept))))
+        XCTAssertTrue(try owner.applyAgentResult(scope.applying(.init(text: header + kept)), turnID: UUID()))
         let view = PromptTextView(frame: NSRect(x: 0, y: 0, width: 360, height: 200))
         view.configure(owner)
         XCTAssertEqual(view.string, header + deleted + kept)
@@ -420,18 +420,18 @@ final class PromptCompositionTests: XCTestCase {
         view.configure(owner)
         scroll.documentView = view
         let storage = try XCTUnwrap(view.textStorage)
-        XCTAssertEqual(view.string, "保留\u{fffc}旧词新词\u{fffc}。\n整段\u{fffc}")
-        let old = storage.attributes(at: 3, effectiveRange: nil)
+        XCTAssertEqual(view.string, "保留{{城市}}旧词新词\u{fffc}。\n整段{{字段}}")
+        let old = storage.attributes(at: added.location, effectiveRange: nil)
         XCTAssertEqual(old[.foregroundColor] as? NSColor, PromptInk.removal)
         XCTAssertEqual(old[.strikethroughStyle] as? Int, NSUnderlineStyle.single.rawValue)
         XCTAssertEqual(old[.strikethroughColor] as? NSColor, PromptInk.strike)
         XCTAssertNil(old[.backgroundColor])
-        XCTAssertEqual(storage.attribute(.foregroundColor, at: 5, effectiveRange: nil) as? NSColor, PromptInk.addition)
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: added.location + 2, effectiveRange: nil) as? NSColor, PromptInk.addition)
         XCTAssertEqual(view.changeRects().added.count, 1)
         let highlights = view.changeRects().inline
         XCTAssertEqual(highlights.count, 1)
         let manager = try XCTUnwrap(view.layoutManager)
-        let range = manager.glyphRange(forCharacterRange: NSRange(location: 5, length: 2), actualCharacterRange: nil)
+        let range = manager.glyphRange(forCharacterRange: NSRange(location: added.location + 2, length: 2), actualCharacterRange: nil)
         let bounds = manager.boundingRect(forGlyphRange: range, in: try XCTUnwrap(view.textContainer))
         let tint = try XCTUnwrap(highlights.first)
         XCTAssertEqual(tint.minX, bounds.minX + view.textContainerOrigin.x, accuracy: 0.5)
@@ -439,11 +439,11 @@ final class PromptCompositionTests: XCTestCase {
         XCTAssertLessThan(tint.height, bounds.height)
         owner.hoveredMatch = match.id
         view.sync()
-        XCTAssertEqual(storage.attribute(.underlineStyle, at: 5, effectiveRange: nil) as? Int, NSUnderlineStyle.thick.rawValue)
+        XCTAssertEqual(storage.attribute(.underlineStyle, at: added.location + 2, effectiveRange: nil) as? Int, NSUnderlineStyle.thick.rawValue)
         XCTAssertEqual(view.changeRects().inline, highlights)
         owner.showMarks = false
         view.sync()
-        XCTAssertEqual(view.string, "保留\u{fffc}新词\u{fffc}。\n整段\u{fffc}")
+        XCTAssertEqual(view.string, "保留{{城市}}新词\u{fffc}。\n整段{{字段}}")
         XCTAssertTrue(view.changeRects().inline.isEmpty)
         XCTAssertEqual(owner.document.composition.raw, raw)
     }
@@ -456,7 +456,7 @@ final class PromptCompositionTests: XCTestCase {
         let original = "新增段落\n\n输入内容"
         var block = PromptBlock(text: "")
         block.revise(.init(), to: original)
-        owner.change(.ai) { $0.draft = [block] }
+        owner.change(.ai(UUID())) { $0.draft = [block] }
         owner.select(NSRange(location: original.utf16.count, length: 0))
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
         let view = PromptTextView(frame: scroll.bounds)
@@ -495,7 +495,7 @@ final class PromptCompositionTests: XCTestCase {
         var block = PromptBlock(text: "旧文")
         block.revise(.init(location: 0, length: 2), to: "新文")
         for (replacement, composing) in [("旧稿", false), ("旧稿", true), ("旧新文", false)] {
-            owner.change(.ai) { $0.draft = [block] }
+            owner.change(.ai(UUID())) { $0.draft = [block] }
             owner.showMarks = true
             view.sync()
             XCTAssertEqual(view.string, "旧新文")
@@ -518,7 +518,7 @@ final class PromptCompositionTests: XCTestCase {
             owner.redoDraft()
             XCTAssertEqual(owner.document.composition.raw, replacement)
         }
-        owner.change(.ai) { $0.draft = [block] }
+        owner.change(.ai(UUID())) { $0.draft = [block] }
         view.sync()
         view.selectAll(nil)
         view.deleteBackward(nil)
@@ -533,7 +533,7 @@ final class PromptCompositionTests: XCTestCase {
         defer { owner.stop() }
         let view = PromptTextView(frame: NSRect(x: 0, y: 0, width: 360, height: 190))
         view.configure(owner)
-        let left = "👩🏾‍💻", right = "{{城市}}"
+        let left = "👩🏾‍💻", right = "⟦图:ABC⟧"
         let middle = left.utf16.count
         owner.document.draft = [.init(text: left + right, marks: [
             .init(range: .init(location: middle, length: 0), removed: "已删除的内容")
@@ -572,7 +572,7 @@ final class PromptCompositionTests: XCTestCase {
         owner.type(heading + removed + tail, range: .init())
         view.sync()
         let scope = try PromptScope(owner.document, selection: .init(), preset: .custom, instruction: "删除中间部分")
-        XCTAssertTrue(try owner.applyAgentResult(scope.applying(.init(text: heading + tail))))
+        XCTAssertTrue(try owner.applyAgentResult(scope.applying(.init(text: heading + tail)), turnID: UUID()))
         view.sync()
         let manager = try XCTUnwrap(view.layoutManager)
         let glyph = manager.glyphIndexForCharacter(at: heading.utf16.count)

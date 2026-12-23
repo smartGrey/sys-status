@@ -78,17 +78,17 @@ final class StatusHover {
         point.x >= screen.minX && point.x < screen.maxX && point.y > screen.minY && point.y <= screen.maxY
     }
 
-    static func frontWindow(localButton: Int?, numberBelow: (Int) -> Int) -> Int {
+    static func frontWindow(statusButtonWindowNumber: Int, numberBelow: (Int) -> Int) -> Int {
         let front = numberBelow(0)
         // AppKit's remote status button can have a non-Quartz window number.
         // Only step past our own proxy, never through a known covering window.
-        guard front == 0, let localButton, localButton > 0, CGWindowID(exactly: localButton) == nil else {
+        guard front == 0, statusButtonWindowNumber > 0, CGWindowID(exactly: statusButtonWindowNumber) == nil else {
             return front
         }
-        return numberBelow(localButton)
+        return numberBelow(statusButtonWindowNumber)
     }
 
-    static func menuBarContains(_ point: CGPoint, on screen: NSScreen, localButton: Int?) -> Bool {
+    static func menuBarContains(_ point: CGPoint, on screen: NSScreen, statusButtonWindowNumber: Int) -> Bool {
         guard let primary = NSScreen.screens.first else { return false }
         func numberBelow(_ other: Int) -> Int {
             NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: other)
@@ -99,7 +99,7 @@ final class StatusHover {
             else { return nil }
             return windows.first
         }
-        let front = frontWindow(localButton: localButton, numberBelow: numberBelow)
+        let front = frontWindow(statusButtonWindowNumber: statusButtonWindowNumber, numberBelow: numberBelow)
         guard let window = info(front) else { return false }
         return matchesMenuBar(window, at: point, screen: screen.frame, primaryTop: primary.frame.maxY,
                               owner: { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier },

@@ -560,12 +560,21 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         guard let (button, source) = buttonLocation() else {
             return point.y >= screen.frame.maxY - 4 ? .revealing : .outside
         }
+        guard source == screen || NSScreen.screensHaveSeparateSpaces else { return .outside }
+        guard let window = item.button?.window else { return .revealing }
+        return hoverSample(at: point, on: screen, button: (button, source.frame, window.windowNumber)) { point, screen, number in
+            window.isVisible && StatusHover.menuBarContains(point, on: screen, statusButtonWindowNumber: number)
+        }
+    }
+
+    func hoverSample(at point: CGPoint, on screen: NSScreen,
+                     button: (frame: CGRect, screen: CGRect, windowNumber: Int),
+                     menuBarContains: (CGPoint, NSScreen, Int) -> Bool) -> StatusHover.Sample {
         let frame: CGRect
-        if source == screen {
-            frame = button
+        if button.screen == screen.frame {
+            frame = button.frame
         } else {
-            guard NSScreen.screensHaveSeparateSpaces,
-                  let projected = StatusPanelShell.replicaFrame(of: button, from: source.frame, to: screen.frame,
+            guard let projected = StatusPanelShell.replicaFrame(of: button.frame, from: button.screen, to: screen.frame,
                                                                topRightArea: screen.auxiliaryTopRightArea) else { return .outside }
             frame = projected
         }
@@ -575,11 +584,8 @@ final class StatusEntry: NSObject, NSViewToolTipOwner {
         guard let module = target(at: hitPoint, in: frame), let anchor = region(module, of: frame) else {
             return .outside
         }
-        guard let window = item.button?.window, window.isVisible,
-              StatusHover.menuBarContains(point, on: screen, localButton: source == screen ? window.windowNumber : nil)
-        else {
-            return .revealing
-        }
+        // Only the frame changes across displays. All replicas share the same AppKit proxy.
+        guard menuBarContains(point, screen, button.windowNumber) else { return .revealing }
         return .visible(.init(module: module, anchor: anchor, screen: screen))
     }
 

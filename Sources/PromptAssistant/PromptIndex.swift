@@ -33,13 +33,16 @@ struct PromptIndex: Sendable {
         return tokens
     }
 
-    init(document: PromptDocument, entries: [PromptEntry], library: PromptLibrary? = nil) {
+    init(document: PromptDocument, entries: [PromptEntry], library: PromptLibrary? = nil, includeFolders: Bool = true) {
         let tags = Dictionary(uniqueKeysWithValues: document.tags.map { tag in
             (tag.id, [tag.name, document.groups.first { $0.id == tag.group }?.name ?? ""].joined(separator: " "))
         })
         let graph = library ?? PromptLibrary(document.entries)
+        let folders = Dictionary(uniqueKeysWithValues: (document.folders ?? []).map { ($0.id, $0.name) })
         for entry in entries {
-            let fields = [entry.title, entry.tags.compactMap { tags[$0] }.sorted().joined(separator: " "),
+            var labels = entry.tags.compactMap { tags[$0] }.sorted()
+            if includeFolders, let name = entry.folderID.flatMap({ folders[$0] }) { labels.append(name) }
+            let fields = [entry.title, labels.joined(separator: " "),
                           graph.bodies[entry.id] ?? ""].map(Self.normalize)
             var counts: [String: Int] = [:]
             var length = 0
@@ -54,7 +57,7 @@ struct PromptIndex: Sendable {
         meanLength = max(1, Double(rows.reduce(0) { $0 + $1.length }) / Double(max(1, rows.count)))
     }
 
-    func rank(_ text: String, semantic: Bool = false) -> [UUID] {
+    func rank(_ text: String, semantic: Bool = false, frequency: [UUID: Double] = [:]) -> [UUID] {
         let query = Self.normalize(text.promptTrimmed)
         let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
         let terms = Set(Self.terms(query)).sorted()
@@ -81,6 +84,8 @@ struct PromptIndex: Sendable {
         scored.sort {
             if $0.1 != $1.1 { return $0.1 > $1.1 }
             if $0.2 != $1.2 { return $0.2 > $1.2 }
+            let a = frequency[rows[$0.0].id, default: 0], b = frequency[rows[$1.0].id, default: 0]
+            if a != b { return a > b }
             return $0.0 < $1.0
         }
         let ids = scored.map { rows[$0.0].id }

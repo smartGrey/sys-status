@@ -10,7 +10,7 @@ final class StatusPanelShell {
     var openedChanged: ((Bool) -> Void)?
     var containsEntry: (NSPoint) -> Bool = { _ in false }
     private(set) var opened = false
-    private var waitingForWake: NSRect?
+    private var waitingForWake: (frame: NSRect, beforeFill: NSRect?)?
     var editing: Bool {
         guard let panel, panel.isVisible else { return false }
         return content.isEditing() || panel.protectsInteraction() || panel.hasActiveTextInput
@@ -33,24 +33,36 @@ final class StatusPanelShell {
 
     func start() {
         screens = NSScreen.screens
-        if let previous = waitingForWake, let screen = screens.first(where: { $0.frame.intersects(previous) }) ?? screens.first {
+        if let previous = waitingForWake, let screen = screens.first(where: { $0.frame.intersects(previous.frame) }) ?? screens.first {
             waitingForWake = nil
             let rect = NSRect(x: screen.visibleFrame.midX, y: screen.visibleFrame.maxY, width: 1, height: 1)
             show(under: rect, on: screen)
             pinPanel()
-            if let panel { panel.setFrame(StatusPanelGeometry.pinnedFrame(size: panel.frame.size, previous: previous, within: screen.visibleFrame), display: true) }
+            guard let panel else { return }
+            if let original = previous.beforeFill {
+                panel.resumeFill(restoring: original, on: screen)
+            } else {
+                panel.setFrame(StatusPanelGeometry.pinnedFrame(size: panel.frame.size, previous: previous.frame,
+                                                              within: screen.visibleFrame), display: true)
+            }
         }
     }
 
     func stop(rememberPins: Bool = false) {
-        waitingForWake = rememberPins && isPinned ? panel?.frame : nil
+        waitingForWake = rememberPins && isPinned ? panel.map { ($0.frame, $0.frameBeforeFill) } : nil
         hide()
     }
 
-    func resetPosition() {
+    func resetPosition(spaceChanged: Bool = false) {
         screens = NSScreen.screens
         suppressedAnchor = nil
-        if isPinned, let panel, let screen = panel.screen ?? screens.first {
+        guard let panel, let screen = panel.screen ?? screens.first, isPinned || !spaceChanged else {
+            hide()
+            return
+        }
+        if let original = panel.frameBeforeFill {
+            panel.resumeFill(restoring: original, on: screen)
+        } else if isPinned {
             panel.setFrame(StatusPanelGeometry.pinnedFrame(size: panel.frame.size, previous: panel.frame, within: screen.visibleFrame), display: true)
         } else {
             hide()
@@ -134,6 +146,7 @@ final class StatusPanelShell {
             window.isMovable = false
             window.togglePinned = { [weak self] in self?.togglePin() }
             window.beginPinning = { [weak self] in self?.pinPanel() }
+            window.keepPreviewOpen = { [weak self] in self?.keepPreviewOpen() }
             window.dismissPanel = { [weak self] in self?.hide() }
         } else { content.follow(rect, screen) }
         anchor = rect

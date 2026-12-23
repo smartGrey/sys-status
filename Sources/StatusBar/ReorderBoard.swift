@@ -59,7 +59,7 @@ extension View {
 /// The card grid can be taller than its panel. Use the enclosing native clip view
 /// so the same drag can reach a card outside the current viewport.
 @MainActor
-private final class BoardScroll: ObservableObject {
+final class BoardScroll: ObservableObject {
     final class Surface: NSView {
         override var isFlipped: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -99,7 +99,7 @@ private final class BoardScroll: ObservableObject {
     func stop() { timer?.invalidate(); timer = nil }
 }
 
-private struct BoardSurface: NSViewRepresentable {
+struct BoardSurface: NSViewRepresentable {
     let scroll: BoardScroll
     func makeNSView(context: Context) -> BoardScroll.Surface {
         let view = BoardScroll.Surface()

@@ -142,26 +142,26 @@ struct PromptTagManager: View {
                 List(groups, selection: Binding(get: { category?.id }, set: { active = $0; tag = nil; editGroup = nil; error = "" })) { g in
                     Text(g.name).lineLimit(1).tag(g.id)
                 }
-                Button("＋ 新建分组") { editGroup = .init(name: ""); tag = nil; error = "" }
+                Button("＋ 新建标签组") { editGroup = .init(name: ""); tag = nil; error = "" }
             }.frame(width: 160)
             Divider()
             VStack(alignment: .leading, spacing: 12) {
                 if let group = editGroup {
-                    TextField("分组名称", text: Binding(get: { editGroup?.name ?? "" }, set: { editGroup?.name = $0 }))
+                    TextField("标签组名称", text: Binding(get: { editGroup?.name ?? "" }, set: { editGroup?.name = $0 }))
                     HStack {
                         Button("取消") { editGroup = nil; error = "" }
-                        Button("保存分组") { saveGroup(group) }
+                        Button("保存标签组") { saveGroup(group) }
                     }
                 } else if let group = category {
                     let tags = owner.document.orderedTags(group.id)
                     HStack {
                         Text(group.name).fontWeight(.medium).lineLimit(1)
                         Spacer()
-                        Menu("分组操作") {
+                        Menu("标签组操作") {
                             Button("重命名") { editGroup = group; tag = nil }
                             Button("上移") { move(group, -1) }.disabled(groups.first == group)
                             Button("下移") { move(group, 1) }.disabled(groups.last == group)
-                            Button("删除空分组", role: .destructive) {
+                            Button("删除空标签组", role: .destructive) {
                                 owner.document.groups.removeAll { $0.id == group.id }
                                 tag = nil
                             }.disabled(!tags.isEmpty)
@@ -186,7 +186,7 @@ struct PromptTagManager: View {
                         PromptColors(selection: Binding(get: { self.tag?.color }, set: { self.tag?.color = $0 }))
                         TextField("标签名称", text: Binding(get: { self.tag?.name ?? "" }, set: { self.tag?.name = $0 }))
                         HStack {
-                            Picker("分组", selection: Binding(get: { self.tag?.group ?? group.id }, set: { self.tag?.group = $0 })) {
+                            Picker("标签组", selection: Binding(get: { self.tag?.group ?? group.id }, set: { self.tag?.group = $0 })) {
                                 ForEach(groups) { Text($0.name).tag($0.id) }
                             }
                             Button("取消") { self.tag = nil; error = "" }
@@ -195,7 +195,7 @@ struct PromptTagManager: View {
                     } else {
                         Button("＋ 添加标签") { tag = .init(group: group.id, name: ""); error = "" }
                     }
-                } else { Text("请先新建一个标签分组").foregroundStyle(.secondary) }
+                } else { Text("请先新建一个标签组").foregroundStyle(.secondary) }
                 if !error.isEmpty { Text(error).foregroundStyle(.red) }
                 Spacer(minLength: 0)
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -218,7 +218,7 @@ struct PromptTagManager: View {
         item.name = item.name.promptTrimmed
         let rest = owner.document.groups.filter { $0.id != item.id }
         guard !item.name.isEmpty, !rest.contains(where: { $0.name.caseInsensitiveCompare(item.name) == .orderedSame })
-        else { error = "请输入非空且唯一的分组名称"; return }
+        else { error = "请输入非空且唯一的标签组名称"; return }
         if let i = owner.document.groups.firstIndex(where: { $0.id == item.id }) { owner.document.groups[i] = item }
         else { owner.document.groups.append(item) }
         active = item.id; editGroup = nil; error = ""
@@ -268,8 +268,8 @@ struct PromptEditorTags: View {
             if adding || document.groups.isEmpty {
                 if creatingGroup || document.groups.isEmpty {
                     HStack {
-                        TextField("分组名称", text: $groupName)
-                        Button("新建分组") {
+                        TextField("标签组名称", text: $groupName)
+                        Button("新建标签组") {
                             let item = PromptGroup(name: groupName.promptTrimmed)
                             groups.append(item)
                             groupID = item.id
@@ -280,10 +280,10 @@ struct PromptEditorTags: View {
                     }
                 } else {
                     HStack {
-                        Picker("分组", selection: Binding(get: { group }, set: { groupID = $0 })) {
+                        Picker("标签组", selection: Binding(get: { group }, set: { groupID = $0 })) {
                             ForEach(document.groups) { Text($0.name).tag(Optional($0.id)) }
                         }
-                        Button("新建分组") { creatingGroup = true }
+                        Button("新建标签组") { creatingGroup = true }
                     }
                     TextField("标签名称", text: $name)
                     HStack {

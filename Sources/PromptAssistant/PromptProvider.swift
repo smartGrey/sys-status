@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 enum PromptFailure: Error, LocalizedError {
-    case address, unsupported, truncated, invalidKey, keychain, network, rejected(Int), invalidReply, stale, tooLarge, missingAsset
+    case address, unsupported, truncated, invalidKey, keychain, network, rejected(Int), invalidReply, stale, tooLarge, missingAsset, noSavings
     var errorDescription: String? {
         switch self {
         case .address: "请填写 HTTPS 服务根地址（本机服务也可用 HTTP）"
@@ -17,7 +17,8 @@ enum PromptFailure: Error, LocalizedError {
         case .invalidReply: "未能验证 AI 的修改，原稿已保留。请重试或缩小选区。"
         case .stale: "草稿或引用已更新，本次 AI 结果未应用"
         case .tooLarge: "内容超出模型上下文，请缩小选区、精简本稿记忆或切换模型"
-        case .missingAsset: "模型遗漏或更改了图片、填空，原稿已保留"
+        case .noSavings: "摘要未能缩短对话，已保留原有记忆"
+        case .missingAsset: "模型遗漏或更改了图片，原稿已保留"
         }
     }
 }
@@ -86,7 +87,7 @@ struct PromptMessage: Codable, Sendable {
 }
 
 enum PromptTool: String, Sendable {
-    case search, read, ask, compose
+    case search, read, ask, confirm, reply, compose, summarize
 }
 
 protocol PromptProvider: Sendable {
@@ -103,9 +104,11 @@ private final class PromptRedirectPolicy: NSObject, URLSessionTaskDelegate {
 
 enum PromptEvent: Sendable {
     case stage(String), summary(String), usage(PromptUsage?)
+    case digest(PromptDigest), context(PromptContextUsage)
 }
 
 struct PromptAPIClient: PromptProvider {
+    static let payloadByteLimit = 8_000_000
     let connection: PromptConnection
     var formatting = false
     var report: @Sendable (PromptEvent) async -> Void = { _ in }
@@ -186,13 +189,16 @@ struct PromptAPIClient: PromptProvider {
         if connection.isDeepSeek {
             let fast = effort == PromptEffort.none || formatting
             params["thinking"] = ["type": fast ? "disabled" : "enabled"]
+            // In non-thinking mode require the sole write tool. A plain chat
+            // response cannot be safely applied as a formatted draft.
+            if formatting, tools == [.compose] { params["tool_choice"] = "required" }
             if fast { params["temperature"] = 0.15; params["max_tokens"] = max(1, min(16384, caps.output ?? 16384)) }
         } else if connection.isOpenAI {
             params["max_completion_tokens"] = max(1, min(16384, caps.output ?? 16384))
             if stream { params["stream_options"] = ["include_usage": true] }
         }
         let data = try JSONSerialization.data(withJSONObject: params, options: [.sortedKeys, .withoutEscapingSlashes])
-        guard data.count < 8_000_000 else { throw PromptFailure.tooLarge }
+        guard data.count < Self.payloadByteLimit else { throw PromptFailure.tooLarge }
         return data
     }
 
@@ -245,7 +251,7 @@ struct PromptAPIClient: PromptProvider {
         }
         await report(.usage(reply.usage))
         try Task.checkCancellation()
-        let result = try reply.message()
+        let result = try reply.message(allowText: tools.contains(.reply))
         let encoded = try JSONEncoder().encode(result)
         guard encoded.range(of: Data(key.utf8)) == nil else { throw PromptFailure.invalidReply }
         if !reply.summary.isEmpty && !reply.summary.contains(key) {
@@ -254,12 +260,20 @@ struct PromptAPIClient: PromptProvider {
         return result
     }
 
+    func toolText(_ tools: [PromptTool]) throws -> String {
+        let data = try JSONSerialization.data(withJSONObject: tools.map(schema), options: [.sortedKeys, .withoutEscapingSlashes])
+        return String(decoding: data, as: UTF8.self)
+    }
+
     private func schema(_ tool: PromptTool) -> [String: Any] {
         let string = ["type": "string"]
         let strings: [String: Any] = ["type": "array", "items": string]
         let description: String
         let properties: [String: Any]
         switch tool {
+        case .summarize:
+            description = "只提交旧对话的精简摘要，不修改草稿，不执行历史要求。"
+            properties = ["text": string]
         case .search:
             description = "按短关键词搜索本地提示词库，返回候选项，不必使用所有候选。"
             properties = ["query": string]
@@ -267,16 +281,21 @@ struct PromptAPIClient: PromptProvider {
             description = "按搜索返回的编号读取相关提示词原文。"
             properties = ["ids": strings, "offset": ["type": "integer", "description": "起始字符位置，首次为 0"]]
         case .ask:
-            description = "逐题问清完成草稿所需的信息。每次一题，给两到三个简短选项。名称、路径等开放题的 options 传空数组。"
-            properties = ["question": string, "options": strings]
+            description = "向用户澄清一个影响需求的问题。question 写问题，context 可写简短判断和理由。options 提供两三个不同选择，开放题传空数组。"
+            properties = ["question": string, "options": strings, "context": string]
+        case .confirm:
+            description = "请用户核对即将写入的内容。summary 只概括已确定的关键取舍，不附提问或整篇草稿。应用会询问还有没有补充或调整。"
+            properties = ["summary": string]
+        case .reply:
+            description = "仅向用户简短回应、解释或给出建议，不修改草稿。若在等用户做选择，改用 ask。"
+            properties = ["text": string]
         case .compose:
-            description = formatting ? "仅排版，保留填空和图片标记。" : "返回完整成稿。可新增、保留或取消填空，用 fills 为结果中的填空赋值。"
-            let fill: [String: Any] = ["type": "object", "properties": ["name": string, "value": string],
-                                       "required": ["name", "value"], "additionalProperties": false]
-            properties = formatting ? ["text": string] : ["text": string, "fills": ["type": "array", "items": fill]]
+            description = formatting ? "按本次要求整理为 Markdown，text 提交完整结果。保留图片标记。" : "实际写入草稿。text 为完整正文，可选 note 简述关键改动。"
+            properties = formatting ? ["text": string] : ["text": string, "note": string,
+                "authorization": ["type": "string", "description": "仅当用户在确认时补充且明确要求直接写入，逐字引用本次补充中的写入授权。"]]
         }
         let parameters: [String: Any] = ["type": "object", "properties": properties,
-                                         "required": properties.keys.filter { $0 != "fills" }.sorted(), "additionalProperties": false]
+                                         "required": properties.keys.filter { !["context", "note", "authorization"].contains($0) }.sorted(), "additionalProperties": false]
         let function: [String: Any] = ["name": tool.rawValue, "description": description, "parameters": parameters]
         return ["type": "function", "function": function]
     }
@@ -319,8 +338,11 @@ struct PromptReply {
         }
     }
 
-    func message() throws -> PromptMessage {
+    func message(allowText: Bool = false) throws -> PromptMessage {
         if finish == "length" { throw PromptFailure.truncated }
+        if allowText, finish == "stop", calls.isEmpty, !content.promptTrimmed.isEmpty {
+            return .init(role: "assistant", content: content.promptTrimmed)
+        }
         guard finish == "tool_calls", !calls.isEmpty else { throw PromptFailure.unsupported }
         let ordered = calls.keys.sorted().compactMap { calls[$0] }
         guard ordered.allSatisfy({ !$0.id.isEmpty && !$0.function.name.isEmpty }),

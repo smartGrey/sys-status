@@ -48,6 +48,14 @@ enum StatusPanelGeometry {
         return point.y >= bottom && point.y <= top
     }
 
+    static func draggedFrame(size: CGSize, filled: CGRect, from start: CGPoint, to point: CGPoint) -> CGRect {
+        // Keep the grab at the same fraction across the title and the same distance from its top.
+        let fraction = min(1, max(0, (start.x - filled.minX) / max(1, filled.width)))
+        return CGRect(x: (point.x - size.width * fraction).rounded(),
+                      y: (point.y + filled.maxY - start.y - size.height).rounded(),
+                      width: size.width, height: size.height)
+    }
+
     static func pinnedFrame(size: CGSize, previous: CGRect, within screen: CGRect) -> CGRect {
         let width = min(size.width, screen.width)
         let height = min(size.height, screen.height)

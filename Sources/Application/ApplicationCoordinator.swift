@@ -194,7 +194,6 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
             self?.panels[part]?.click(under: anchor, on: screen)
         }
         prompts.enabledChanged = { [weak entry] in entry?.updatePrompts($0) }
-        prompts.keepOpen = { [weak self] in self?.panels[.prompts]?.keepPreviewOpen() }
         desktop.didUpdate = { [weak entry] enabled in entry?.updateDesktop(enabled) }
         desktop.keepPanelOpen = { [weak self] in self?.panels[.desktop]?.keepPreviewOpen() }
         desktop.hidePanel = { [weak self] in self?.panels[.desktop]?.hide() }
@@ -329,7 +328,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
         hover.cancel()
         statusEntry.dismissMainMenu()
         desktop.screensChanged(spaceChanged: spaceChanged)
-        panels.values.forEach { $0.resetPosition() }
+        panels.values.forEach { $0.resetPosition(spaceChanged: spaceChanged) }
     }
 
     @objc private func quitApp() {

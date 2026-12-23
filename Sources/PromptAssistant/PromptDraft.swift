@@ -1,34 +1,20 @@
 import SwiftUI
 
-struct PromptInput: View {
-    let field: PromptField
-    @Binding var values: [String: String]
-    var body: some View {
-        let binding = Binding(get: { values[field.name] ?? field.fallback }, set: { values[field.name] = $0 })
-        if field.options.isEmpty {
-            TextField(field.name, text: binding).textFieldStyle(.roundedBorder)
-        } else {
-            Picker(field.name, selection: binding) {
-                if !field.options.contains(binding.wrappedValue) {
-                    Text(binding.wrappedValue.isEmpty ? "选择" : binding.wrappedValue).tag(binding.wrappedValue)
-                }
-                ForEach(field.options, id: \.self) { Text($0).tag($0) }
-            }.labelsHidden()
-        }
-    }
-}
-
 struct PromptDraft: View {
     @ObservedObject var owner: PromptController
     @State private var resetting = false
-    private var draft: String { owner.document.composition.raw }
+    private var draft: String { owner.composition.raw }
 
     var body: some View {
         VStack(spacing: 0) {
-            toolbar
-                .overlay(alignment: .bottom) {
-                    Divider().opacity(0.55).allowsHitTesting(false)
-                }
+            Group {
+                if owner.find.isOpen { PromptFindBar(owner: owner) }
+                else { toolbar }
+            }
+            .padding(.horizontal, 12).frame(height: 48)
+            .overlay(alignment: .bottom) {
+                Divider().opacity(0.55).allowsHitTesting(false)
+            }
             ZStack(alignment: .topLeading) {
                 PromptCanvas(owner: owner)
                 if draft.isEmpty {
@@ -43,7 +29,7 @@ struct PromptDraft: View {
             Button("取消", role: .cancel) {}
             Button("重置", role: .destructive) { owner.resetDraft() }
         } message: {
-            Text("清除正文、填空、指令记忆和撤回记录，并停止当前请求。此操作无法撤回。")
+            Text("清除正文、指令记忆和撤回记录，并停止当前请求。此操作无法撤回。")
         }
     }
 
@@ -58,16 +44,18 @@ struct PromptDraft: View {
                 Button(owner.showMarks ? "隐藏改动" : "显示改动") { owner.showMarks.toggle() }
             }
             Spacer(minLength: 0)
+            Button { owner.find.open(owner) } label: {
+                Image(systemName: "magnifyingglass").frame(width: 22, height: 24).contentShape(Rectangle())
+            }.help("查找草稿（⌘F）").accessibilityLabel("查找草稿")
             Button("重置") { resetting = true }.foregroundStyle(.secondary)
             Menu {
-                Button("将草稿存为提示词") { save(draft) }.disabled(draft.promptTrimmed.isEmpty)
+                Button("将草稿存为提示词") { save(owner.composition.full) }.disabled(draft.promptTrimmed.isEmpty)
                 Button("选区另存为提示词") {
-                    let raw = draft as NSString
-                    save(raw.substring(with: owner.selection.clipped(to: raw.length)))
+                    save(owner.selection)
                 }.disabled(owner.selection.length == 0)
                 if !owner.document.recovered.isEmpty {
                     Button("查看旧版未启用内容") {
-                        save(PromptComposition(owner.document.recovered).raw)
+                        present([.init(text: PromptComposition(owner.document.recovered).raw)])
                     }
                 }
                 if owner.document.connection == nil {
@@ -77,73 +65,139 @@ struct PromptDraft: View {
                 }
             } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            Button(owner.copied == owner.document.draftID ? "已复制 ✓" : owner.selection.length > 0 ? "复制选区" : "复制全文") {
-                owner.copyDraft()
-            }.buttonStyle(.borderedProminent).disabled(draft.isEmpty).help("⌘ Enter")
+            copyButton
         }.buttonStyle(.borderless).font(.system(size: 12)).controlSize(.small)
-            .padding(.horizontal, 12).padding(.vertical, 12)
     }
 
-    private func save(_ text: String) {
-        owner.present(.editor(.init(title: String(text.promptTrimmed.prefix(16)), blocks: [.init(text: text)])))
+    private var copyButton: some View {
+        let title = owner.selection.length > 0 ? "复制选区" : "复制全文"
+        let feedback = "已复制 ✓"
+        let copied = owner.copied == owner.document.draftID
+        return Button { owner.copyDraft() } label: {
+            // Reserve both labels' natural widths so feedback never shifts nearby controls.
+            ZStack {
+                Text(title).opacity(copied ? 0 : 1)
+                Text(feedback).opacity(copied ? 1 : 0)
+            }.fixedSize()
+        }
+        .promptPanelPrimaryAction()
+        .accessibilityLabel(copied ? feedback : title)
+        .disabled(draft.isEmpty).help("⌘ Enter")
+    }
+
+    private func save(_ range: NSRange) {
+        present(owner.composition.extract(range))
+    }
+
+    private func present(_ blocks: [PromptBlock]) {
+        let text = PromptComposition(blocks, library: owner.library).raw
+        owner.present(.editor(.init(title: String(text.promptTrimmed.prefix(16)), blocks: blocks)))
     }
 }
 
 struct PromptInspector: View {
     @ObservedObject var owner: PromptController
-    @FocusState private var fieldFocus: String?
     @State private var comparing: UUID?
     @State private var position = [UUID: Int]()
 
+    @State private var folded = Set<[UUID]>()
+
     var body: some View {
+        let references = owner.composition.references
+        let roots = owner.composition.links.count
+        let active = owner.hoveredReference ?? owner.locatedReference
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    let fields = PromptField.unique(in: owner.document.draft)
-                    if !fields.isEmpty {
-                        inputs(fields)
-                        Divider().padding(.horizontal, 9).padding(.vertical, 7)
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if !references.isEmpty {
+                        heading("草稿引用", roots)
+                        ForEach(PromptBranch.visible(references, folded: folded)) { branch in
+                            reference(branch, active: active)
+                        }
                     }
-                    HStack {
-                        Text("草稿匹配").font(.headline)
-                        Text("\(owner.matchesInDraft.count)").foregroundStyle(.secondary)
-                    }.padding(.horizontal, 9)
-                    if owner.matchesInDraft.isEmpty {
-                        Text("暂无匹配").foregroundStyle(.tertiary).padding(.horizontal, 9)
-                    }
-                    VStack(spacing: 0) {
+                    if !owner.matchesInDraft.isEmpty {
+                        if roots > 0 { Divider().padding(.vertical, 12) }
+                        heading("文字匹配", owner.matchesInDraft.count)
                         ForEach(Array(owner.matchesInDraft.enumerated()), id: \.element.id) { index, match in
                             row(match, index)
                             if index + 1 < owner.matchesInDraft.count { PromptRowDivider() }
                         }
+                    } else if references.isEmpty {
+                        Text("草稿引用").font(.headline).padding(.horizontal, 9)
+                        Text("暂无引用或匹配").foregroundStyle(.tertiary).font(.callout).padding(9)
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 16)
+                }.padding(.vertical, 16)
             }
-            .onChange(of: owner.missing, initial: true) {
-                guard let name = owner.missing else { return }
-                proxy.scrollTo(name)
-                fieldFocus = name
-                owner.missing = nil
+            .onChange(of: owner.hoveredReference) { _, id in
+                guard let id, owner.textView?.isUnderPointer == true else { return }
+                let path = (1...id.count).map { Array(id.prefix($0)) }
+                proxy.scrollTo(path.first(where: { folded.contains($0) }) ?? id)
             }
+            .onChange(of: owner.document.draftID) { folded.removeAll(); position.removeAll() }
         }
     }
 
-    private func inputs(_ fields: [PromptField]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            let missing = fields.filter { (owner.document.values[$0.name] ?? $0.fallback).promptTrimmed.isEmpty }
-            HStack {
-                Text("填空").font(.headline)
-                if !missing.isEmpty { Text("\(missing.count) 处待填").font(.caption).foregroundStyle(.orange) }
+    private func heading(_ title: String, _ count: Int) -> some View {
+        HStack {
+            Text(title).font(.headline)
+            Text("\(count)").monospacedDigit().foregroundStyle(.secondary)
+        }.padding(.horizontal, 9).padding(.bottom, 7)
+    }
+
+    private func reference(_ branch: PromptBranch, active: [UUID]?) -> some View {
+        let ref = branch.ref
+        let collapsed = folded.contains(ref.id)
+        let path = active?.starts(with: ref.id) == true
+        let selected = active == ref.id || (collapsed && path)
+        let depth = min(ref.depth, 4)
+        let ink = Color(nsColor: PromptInk.source)
+        return HStack(spacing: 0) {
+            if depth > 0 {
+                Canvas { context, size in
+                    var lines = Path()
+                    for level in 0..<depth {
+                        let x = CGFloat(level * 10) + 8.5
+                        if level == depth - 1 || branch.rails.contains(level) {
+                            lines.move(to: CGPoint(x: x, y: 0))
+                            lines.addLine(to: CGPoint(x: x, y: level == depth - 1 && !branch.rails.contains(level) ? 13.5 : size.height))
+                        }
+                        if level == depth - 1 {
+                            lines.move(to: CGPoint(x: x, y: 13.5))
+                            lines.addLine(to: CGPoint(x: x + 6, y: 13.5))
+                        }
+                    }
+                    context.stroke(lines, with: .color(ink.opacity(path ? 0.65 : 0.29)), lineWidth: 1)
+                }.frame(width: CGFloat(depth * 10))
             }
-            ForEach(fields) { field in
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(field.name).font(.caption).foregroundStyle(.secondary)
-                    PromptInput(field: field, values: Binding(get: { owner.document.values }, set: { v in
-                        owner.change(.field(field.name)) { $0.values = v }
-                    })).focused($fieldFocus, equals: field.name)
-                }.id(field.name)
+            if branch.hasChildren {
+                Button {
+                    if collapsed { folded.remove(ref.id) } else { folded.insert(ref.id) }
+                } label: {
+                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+                        .frame(width: 17, height: 26).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel(collapsed ? "展开" : "折叠")
+            } else { Color.clear.frame(width: depth > 0 ? 8 : 17) }
+            HStack(spacing: 4) {
+                if ref.depth == 0 { Text("@").fontWeight(.semibold).foregroundStyle(ink) }
+                Text(verbatim: ref.path.last ?? "").lineLimit(1)
+                    .fontWeight(ref.depth == 0 || path ? .medium : .regular)
+                    .foregroundStyle(ref.depth == 0 || path ? ink : Color.primary.opacity(0.82))
             }
-        }.padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(Rectangle())
+            .onTapGesture(count: 2) {
+                if let entry = owner.library.entries[ref.source] { owner.present(.editor(entry)) }
+            }
+            .simultaneousGesture(TapGesture().onEnded { owner.locate(ref) })
+            .accessibilityAddTraits(.isButton).accessibilityAction { owner.locate(ref) }
+            .help(ref.path.joined(separator: " › ") + "\n单击定位，双击编辑原文")
+        }.padding(.horizontal, 6).frame(height: 26)
+            .background(ink.opacity(selected ? 0.14 : path ? 0.055 : 0))
+            .contentShape(Rectangle())
+            .onHover { over in
+                if over { owner.hoveredReference = ref.id }
+                else if owner.hoveredReference == ref.id { owner.hoveredReference = nil }
+            }
     }
 
     private func row(_ match: PromptMatch, _ index: Int) -> some View {
@@ -152,7 +206,7 @@ struct PromptInspector: View {
         return HStack(spacing: 5) {
             Button {
                 let offset = position[match.id, default: 0] % match.ranges.count
-                owner.select(match.ranges[offset].clipped(to: owner.document.composition.length))
+                owner.select(match.ranges[offset].clipped(to: owner.composition.length))
                 position[match.id] = offset + 1
             } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -176,7 +230,7 @@ struct PromptInspector: View {
                             Text(owner.library.bodies[match.id] ?? "")
                             Divider()
                             Text("草稿匹配").font(.headline)
-                            let raw = owner.document.composition.raw as NSString
+                            let raw = owner.composition.raw as NSString
                             ForEach(match.ranges, id: \.self) { r in Text(raw.substring(with: r.clipped(to: raw.length))) }
                         }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                     }.frame(width: 310, height: 260).padding()
@@ -199,6 +253,14 @@ struct PromptGoalButton: View {
     }
 }
 
+extension Button {
+    // The nonactivating panel stays usable while another window has focus.
+    // Keep just its primary actions prominent, without changing keyboard focus.
+    func promptPanelPrimaryAction() -> some View {
+        buttonStyle(.borderedProminent).environment(\.appearsActive, true)
+    }
+}
+
 struct PromptActionStyle: ButtonStyle {
     var selected = false
     @Environment(\.isEnabled) private var enabled
@@ -210,5 +272,33 @@ struct PromptActionStyle: ButtonStyle {
             .background((selected ? Color.accentColor : Color.secondary)
                 .opacity(configuration.isPressed ? 0.25 : 0.13), in: RoundedRectangle(cornerRadius: 6))
             .opacity(enabled ? 1 : 0.45)
+    }
+}
+
+struct PromptBranch: Identifiable {
+    let ref: PromptOccurrence
+    var id: [UUID] { ref.id }
+    let hasChildren: Bool
+    let rails: IndexSet
+
+    static func visible(_ refs: [PromptOccurrence], folded: Set<[UUID]>) -> [Self] {
+        // The last child of each parent ends its vertical guide at the elbow.
+        var last = [[UUID]: Int]()
+        for (i, ref) in refs.enumerated() where ref.depth > 0 {
+            last[Array(ref.id.dropLast())] = i
+        }
+        var rails = IndexSet(), hiddenBelow: Int?
+        var result = [Self]()
+        for (i, ref) in refs.enumerated() {
+            if let hiddenBelow, ref.depth > hiddenBelow { continue }
+            hiddenBelow = folded.contains(ref.id) ? ref.depth : nil
+            if ref.depth > 0 {
+                let level = min(4, ref.depth) - 1
+                if last[Array(ref.id.dropLast())] != i { rails.insert(level) }
+                else { rails.remove(level) }
+            }
+            result.append(.init(ref: ref, hasChildren: i + 1 < refs.count && refs[i + 1].depth > ref.depth, rails: rails))
+        }
+        return result
     }
 }

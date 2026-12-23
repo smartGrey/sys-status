@@ -1,7 +1,7 @@
 import XCTest
 @testable import StatusBarCore
 
-private actor ScriptedProvider: PromptProvider {
+actor ScriptedProvider: PromptProvider {
     private var replies: [PromptCall]
     private(set) var requests: [[PromptMessage]] = []
     private(set) var offered: [[PromptTool]] = []
@@ -15,7 +15,7 @@ private actor ScriptedProvider: PromptProvider {
     }
 }
 
-private func tool(_ name: String, _ args: String) -> PromptCall {
+func tool(_ name: String, _ args: String) -> PromptCall {
     .init(id: UUID().uuidString, function: .init(name: name, arguments: args))
 }
 
@@ -25,18 +25,20 @@ final class PromptAgentTests: XCTestCase, @unchecked Sendable {
         doc.draft = [.init(text: "不发送这部分🍏原话。剩下不变")]
         let r = (doc.draft[0].text as NSString).range(of: "原话")
         let scope = try PromptScope(doc, selection: r, preset: .custom, instruction: "润色")
-        let input = try PromptSession(scope).messages.last?.content
-        XCTAssertFalse(try XCTUnwrap(input).contains("不发送这部分"))
+        let input = try PromptSession(scope).messages.compactMap(\.content).joined()
+        XCTAssertTrue(input.contains("原话"))
+        XCTAssertFalse(input.contains("不发送这部分"))
         let changed = try scope.applying(.init(text: "新话"))
         XCTAssertEqual(changed.blocks[0].text, "不发送这部分🍏新话。剩下不变")
         doc.draft = [.init(text: "现象：{{项目}}⟦图:ABC⟧")]
         doc.pictures = ["⟦图:ABC⟧":"/仅本机.png"]
         doc.entries = [.init(title:"无关标题")]
         let format = try PromptScope(doc, selection: .init(), preset: .markdown, instruction: "")
-        let content = try XCTUnwrap(PromptSession(format).messages.last?.content)
+        let content = try PromptSession(format).messages.compactMap(\.content).joined()
+        XCTAssertTrue(content.contains("⟦图:ABC⟧"))
         XCTAssertFalse(content.contains("无关标题"))
         XCTAssertFalse(content.contains("仅本机"))
-        for invalid in ["原文：{{项目}}⟦图:ABC⟧", "现象：{{其他}}⟦图:ABC⟧", "现象：{{项目}}", "现象：{{项目}}⟦图:DEAD⟧"] {
+        for invalid in ["现象：{{项目}}", "现象：{{项目}}⟦图:DEAD⟧"] {
             XCTAssertThrowsError(try format.applying(.init(text: invalid)))
         }
         let md = try format.applying(.init(text: "**现象：** {{项目}}⟦图:ABC⟧"))
@@ -55,28 +57,30 @@ final class PromptAgentTests: XCTestCase, @unchecked Sendable {
                                          tool("compose", #"{"text":"先检查已有{{版本}}，然后汇总"}"#)])
         guard case .finished(let result) = try await session.run(provider:provider,key:"test") else { return XCTFail() }
         XCTAssertNil(result.blocks.first?.source)
-        XCTAssertEqual(PromptField.unique(in: result.blocks).first?.name,"版本")
+        XCTAssertTrue(result.blocks[0].text.contains("{{版本}}"))
         let bad = ScriptedProvider([tool("runCommand","{}")])
         do { _ = try await session.run(provider:bad,key:"test"); XCTFail("unknown tool accepted") }
         catch { XCTAssertTrue(error is PromptFailure) }
     }
 
     func testRepeatedQuestionsAndCustomNoteThenFinish() async throws {
-        let first = try PromptScope(.init(), selection: .init(), preset: .custom, instruction:"做手册")
-        var session = try PromptSession(first)
+        var turn = PromptTurn(operation: "直接发送", instruction: "做手册", status: .running, work: .init())
+        func request() throws -> PromptSession {
+            try PromptSession(PromptScope(.init(), selection: .init(), preset: .custom, instruction: turn.instruction, turn: turn))
+        }
         var calls = (1...4).map { tool("ask", "{\"question\":\"问题\($0)\",\"options\":[\"甲\",\"乙\"]}") }
         calls.append(tool("compose", #"{"text":"成稿 {{项目}}"}"#))
         let provider = ScriptedProvider(calls)
         for n in 1...4 {
-            guard case .question(let q,let pending) = try await session.run(provider:provider,key:"test") else { return XCTFail() }
+            guard case .question(let q) = try await request().run(provider:provider,key:"test") else { return XCTFail() }
             XCTAssertEqual(q.question, "问题\(n)")
-            session = pending
-            session.answer("甲\n自定义说明",finish:n == 4)
+            turn.answers.append(.init(question: q.question, text: "甲\n自定义说明"))
+            if n == 4 { turn.work?.mode = .direct }
         }
-        guard case .finished(let draft) = try await session.run(provider:provider,key:"test") else { return XCTFail() }
+        guard case .finished(let draft) = try await request().run(provider:provider,key:"test") else { return XCTFail() }
         let requests = await provider.requests, tools = await provider.offered
         XCTAssertEqual(draft.blocks.first?.text,"成稿 {{项目}}")
-        XCTAssertEqual(requests.last?.last?.content,"甲\n自定义说明")
+        XCTAssertTrue(requests.last?.last?.content?.contains("甲\n自定义说明") == true)
         XCTAssertEqual(tools.last,[.compose])
     }
 
@@ -103,7 +107,7 @@ final class PromptAgentTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(owner.document.composition.raw,"手动修改")
     }
 
-    func testFreeFormQuestionAndFieldAssignments() async throws {
+    func testFreeFormQuestionAndPlainAnswer() async throws {
         let raw = "检查{{模块}}里的滚动条"
         let source = PromptEntry(title: "检查", blocks: [.init(text: raw)])
         let doc = PromptDocument(entries: [source], draft: [.init(text: raw)],
@@ -111,96 +115,50 @@ final class PromptAgentTests: XCTestCase, @unchecked Sendable {
         let scope = try PromptScope(doc, selection: .init(), preset: .custom, instruction: "换个控件")
         let provider = ScriptedProvider([
             tool("ask", #"{"question":"这次看哪个控件？","options":[]}"#),
-            tool("compose", #"{"text":"检查{{模块}}里的{{控件}}","fills":[{"name":"模块","value":"桌面助手"},{"name":"控件","value":"删除按钮"}]}"#)
+            tool("compose", #"{"text":"检查桌面助手里的删除按钮"}"#)
         ])
-        guard case .question(let question, var pending) = try await PromptSession(scope).run(provider: provider, key: "test")
+        guard case .question(let question) = try await PromptSession(scope).run(provider: provider, key: "test")
         else { return XCTFail("expected a free-form question") }
         XCTAssertTrue(question.options.isEmpty)
-        pending.answer("删除按钮", finish: false)
+        let turn = PromptTurn(operation: "直接发送", instruction: scope.instruction,
+                              answers: [.init(question: question.question, text: "删除按钮")], status: .running, work: .init())
+        let pending = try PromptSession(PromptScope(doc, selection: .init(), preset: .custom, instruction: scope.instruction, turn: turn))
         guard case .finished(let result) = try await pending.run(provider: provider, key: "test")
         else { return XCTFail("expected a complete draft") }
-        XCTAssertEqual(PromptField.render(result.blocks, values: result.values), "检查桌面助手里的删除按钮")
-        XCTAssertEqual(result.blocks[0].text, "检查{{模块}}里的{{控件}}")
+        XCTAssertEqual(result.blocks[0].text, "检查桌面助手里的删除按钮")
         XCTAssertEqual(doc.entries, [source])
         let requests = await provider.requests
         XCTAssertTrue(requests[0].contains { $0.content?.contains("这次看桌面助手") == true })
-        XCTAssertEqual(requests[1].last?.content, "删除按钮")
+        XCTAssertTrue(requests[1].last?.content?.contains("删除按钮") == true)
     }
 
-    @MainActor func testFillOnlyTurnClearsStaleEditsAndUndoRestoresThem() throws {
-        let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
-        owner.restore()
-        defer { owner.stop() }
-        var previous = PromptBlock(text: "旧标题\n{{城市}}")
-        previous.revise(.init(location: 0, length: 1), to: "新")
-        owner.change(.ai) { $0.draft = [previous] }
-        let scope = try PromptScope(owner.document, selection: .init(), preset: .custom, instruction: "填成都")
-        let result = try scope.applying(.init(text: scope.text, fills: [.init(name: "城市", value: "成都")]))
-        XCTAssertTrue(owner.applyAgentResult(result))
-        XCTAssertNil(owner.document.draft.first?.marks)
-        XCTAssertEqual(owner.selection.location, "新标题\n".utf16.count)
-        owner.undoDraft()
-        XCTAssertEqual(owner.document.draft, [previous])
-        XCTAssertTrue(owner.document.values.isEmpty)
-        owner.redoDraft()
-        XCTAssertNil(owner.document.draft.first?.marks)
-        XCTAssertEqual(owner.document.values["城市"], "成都")
-    }
-
-    @MainActor func testValueOnlyResultAndCompleteUndo() throws {
-        let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
-        owner.restore()
-        defer { owner.stop() }
-        owner.type("{{模块}}和{{模块}}", range: .init())
-        let original = owner.document.draft
-        let scope = try PromptScope(owner.document, selection: .init(), preset: .optimize, instruction: "")
-        let result = try scope.applying(.init(text: scope.text, fills: [.init(name: "模块", value: "桌面助手")]))
-        XCTAssertEqual(result.blocks, original)
-        XCTAssertTrue(owner.applyAgentResult(result))
-        XCTAssertFalse(owner.applyAgentResult(result))
-        XCTAssertTrue(owner.history.canUndoAI)
-        XCTAssertEqual(owner.document.values, ["模块": "桌面助手"])
-        owner.undoDraft()
-        XCTAssertTrue(owner.document.values.isEmpty)
-        owner.redoDraft()
-        XCTAssertEqual(owner.document.values["模块"], "桌面助手")
-        let next = try PromptScope(owner.document, selection: .init(), preset: .custom, instruction: "改为正文")
-        let plain = try next.applying(.init(text: "检查桌面助手的{{控件}}"))
-        XCTAssertTrue(plain.values.isEmpty)
-        XCTAssertTrue(owner.applyAgentResult(plain))
-        owner.undoDraft()
-        XCTAssertEqual(owner.document.draft, original)
-        XCTAssertEqual(owner.document.values["模块"], "桌面助手")
-    }
-
-    func testScopedValuesCannotAffectUnselectedTextOrDefaults() throws {
-        let value = "选中{{模块=桌面助手}}"
-        let raw = value + "，另一个{{模块}}，{{位置}}"
-        let doc = PromptDocument(draft: [.init(text: raw)], values: ["位置":"右上角"])
-        let scope = try PromptScope(doc, selection: NSRange(location: 0, length: value.utf16.count),
-                                    preset: .custom, instruction: "只改选区")
-        XCTAssertThrowsError(try scope.applying(.init(text: value, fills: [.init(name:"位置", value:"左")])))
-        XCTAssertThrowsError(try scope.applying(.init(text: value, fills: [.init(name:"模块", value:"其他")])))
-        XCTAssertThrowsError(try scope.applying(.init(text: "选中{{模块=其他}}")))
-        let independent = try scope.applying(.init(text: value + "{{新位置}}", fills: [.init(name: "新位置", value: "左")]))
-        XCTAssertEqual(independent.values, ["位置":"右上角", "新位置":"左"])
-        XCTAssertThrowsError(try scope.applying(.init(text: value, fills: [.init(name: "未知", value: "")])))
-        let format = try PromptScope(doc, selection: .init(), preset: .markdown, instruction: "")
-        XCTAssertThrowsError(try format.applying(.init(text: raw, fills: [.init(name: "位置", value: "左")])))
-    }
-
-    func testInvalidFieldAssignmentRetriesAndPlainTextReplyRemainsSupported() async throws {
-        let doc = PromptDocument(draft: [.init(text: "/goal {{名称}}⟦图:ABC⟧")])
-        let scope = try PromptScope(doc, selection: .init(), preset: .custom, instruction: "名称换成示例")
-        let provider = ScriptedProvider([
-            tool("compose", #"{"text":"/goal 示例⟦图:ABC⟧","fills":[{"name":"漏掉","value":"示例"}]}"#),
-            tool("compose", #"{"text":"/goal 示例⟦图:ABC⟧"}"#)
-        ])
-        guard case .finished(let result) = try await PromptSession(scope).run(provider: provider, key: "test")
-        else { return XCTFail() }
-        XCTAssertEqual(result.blocks[0].text, "/goal 示例⟦图:ABC⟧")
-        XCTAssertThrowsError(try scope.applying(.init(text: "示例⟦图:ABC⟧")))
-        XCTAssertThrowsError(try scope.applying(.init(text: "/goal 示例")))
+    @MainActor func testAIOnlyFlattensChangedScopeAndUndoRestoresLinks() throws {
+        for preset: PromptPreset in [.optimize, .custom, .markdown] {
+            let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
+            owner.restore()
+            defer { owner.stop() }
+            let item = PromptEntry(title: "内容", blocks: [.init(text: "包含{{城市}}")])
+            owner.document.entries = [item]
+            owner.insert(item)
+            owner.insert(item)
+            let before = owner.document.draft
+            let r = try XCTUnwrap(owner.document.composition.links.first).range
+            let scope = try PromptScope(owner.document, selection: r, preset: preset, instruction: "调整")
+            XCTAssertEqual(scope.text, "包含{{城市}}")
+            let same = try scope.applying(.init(text: scope.text))
+            XCTAssertFalse(owner.applyAgentResult(same, turnID: UUID()))
+            XCTAssertEqual(owner.document.draft, before)
+            let changed = try scope.applying(.init(text: "包含成都"))
+            XCTAssertTrue(owner.applyAgentResult(changed, turnID: UUID()))
+            XCTAssertEqual(owner.document.draft.compactMap(\.source), [item.id])
+            XCTAssertEqual(owner.document.composition.raw, "包含成都\n包含{{城市}}")
+            XCTAssertFalse(PromptDisplay(owner.document.composition, show: true).removals.isEmpty)
+            owner.undoDraft()
+            XCTAssertEqual(owner.document.draft, before)
+            owner.redoDraft()
+            XCTAssertEqual(owner.document.draft, changed.blocks)
+            XCTAssertEqual(owner.document.entries, [item])
+        }
     }
 
     func testLegacyPreferenceUpgradeAndSeparateRules() throws {
@@ -221,16 +179,17 @@ final class PromptAgentTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(loaded.instructions.custom, "偏好自然表达")
         let scope = try PromptScope(loaded, selection: .init(), preset: .custom, instruction: "润色")
         let messages = try scope.messages(catalog: "")
-        XCTAssertTrue(messages[0].content?.contains("fills") == true)
+        XCTAssertFalse(messages[0].content?.contains("fills") == true)
         XCTAssertFalse(messages[0].content?.contains("偏好自然表达") == true)
-        XCTAssertTrue(messages[1].content?.contains("偏好自然表达") == true)
+        XCTAssertTrue(messages.dropLast().last?.content?.contains("偏好自然表达") == true)
         loaded.instructions.general = ""
         loaded.instructions.custom = ""
         try store.save(loaded)
         let again = try store.load()
         XCTAssertEqual(again.instructions, loaded.instructions)
         let cleared = try PromptScope(again, selection: .init(), preset: .custom, instruction: "润色").messages(catalog: "")
-        XCTAssertEqual(cleared.count, 2)
+        XCTAssertFalse(cleared.compactMap(\.content).joined().contains("用户偏好\n"))
+        XCTAssertEqual(cleared.dropLast().last?.content, "当前操作「直接发送」")
         XCTAssertEqual(cleared.first?.content, messages.first?.content)
     }
 
@@ -243,21 +202,24 @@ final class PromptAgentTests: XCTestCase, @unchecked Sendable {
             let scope = try PromptScope(doc, selection: .init(), preset: preset, instruction: "本轮补充要求")
             let messages = try PromptSession(scope).messages
             let system = try XCTUnwrap(messages.first?.content)
-            let preferences = try XCTUnwrap(messages[1].content)
-            XCTAssertEqual(messages[1].role, "user")
+            let user = messages.dropFirst().compactMap(\.content).joined()
+            let operation = try XCTUnwrap(messages.dropLast().last?.content)
+            XCTAssertTrue(messages.dropFirst().allSatisfy { $0.role == "user" })
             XCTAssertTrue(system.contains("本轮要求和澄清回答优先于用户偏好"))
             XCTAssertEqual(system.contains("专用规则优先于共用写作规则"), preset != .markdown)
             XCTAssertFalse(system.contains(own))
-            XCTAssertEqual(preferences.contains(defaults.general), preset != .markdown)
-            XCTAssertTrue(preferences.contains(own))
+            XCTAssertEqual(user.contains(defaults.general), preset != .markdown)
+            XCTAssertFalse(operation.contains(defaults.general))
+            XCTAssertTrue(operation.hasPrefix("当前操作「\(preset.title)」"))
+            XCTAssertTrue(operation.contains(own))
             XCTAssertTrue(messages.last?.content?.contains("本轮补充要求") == true)
             for (other, excluded) in operations where other != preset {
-                XCTAssertFalse(preferences.contains(excluded))
+                XCTAssertFalse(user.contains(excluded))
             }
         }
         doc.instructions.optimize = "保留所有重复"
         let modified = try PromptScope(doc, selection: .init(), preset: .optimize, instruction: "").messages(catalog: "")
-        XCTAssertTrue(modified[1].content?.contains(doc.instructions.optimize) == true)
+        XCTAssertTrue(modified.dropLast().last?.content?.contains(doc.instructions.optimize) == true)
         XCTAssertFalse(modified.compactMap(\.content).joined().contains("合并重复"))
     }
 
@@ -267,17 +229,67 @@ final class PromptAgentTests: XCTestCase, @unchecked Sendable {
         doc.instructions.optimize = "合并所有段落"
         doc.instructions.custom = " \n"
         doc.instructions.markdown = ""
-        XCTAssertEqual(doc.instructions.guidance(.custom), "共用写作规则\n保留原有段落")
-        XCTAssertEqual(doc.instructions.guidance(.optimize), "共用写作规则\n保留原有段落\n\n「优化提示词」专用规则\n合并所有段落")
+        let custom = doc.instructions.guidance(for: .custom)
+        let optimize = doc.instructions.guidance(for: .optimize)
+        XCTAssertEqual(custom.shared, "用户偏好\n共用写作规则\n保留原有段落")
+        XCTAssertEqual(custom.operation, "当前操作「直接发送」")
+        XCTAssertEqual(optimize.shared, custom.shared)
+        XCTAssertTrue(optimize.operation.hasSuffix("合并所有段落"))
         let scope = try PromptScope(doc, selection: .init(), preset: .markdown, instruction: "只调整标题")
         let messages = try scope.messages(catalog: "库内素材", dynamic: "检索素材")
-        XCTAssertEqual(messages.map(\.role), ["system", "user"])
+        XCTAssertEqual(messages.map(\.role), ["system", "user", "user", "user"])
+        XCTAssertEqual(messages.dropLast().last?.content, "当前操作「转 Markdown」")
         XCTAssertTrue(messages.last?.content?.contains("只调整标题") == true)
         doc.instructions.general = ""
-        XCTAssertEqual(doc.instructions.guidance(.optimize), "「优化提示词」专用规则\n合并所有段落")
+        XCTAssertTrue(doc.instructions.guidance(for: .optimize).shared.isEmpty)
+        XCTAssertEqual(doc.instructions.guidance(for: .optimize).operation, optimize.operation)
         let oldTurn = PromptTurn(operation: "自由指令", instruction: "草稿")
         XCTAssertTrue(oldTurn.summary.hasPrefix("直接发送"))
         XCTAssertEqual(oldTurn.operation, "自由指令")
+    }
+
+    func testMarkdownDefaultUpgradePreservesOverridesAndOtherPages() throws {
+        let defaults = PromptInstructions()
+        let previous = "按原文层次使用简洁的标题、列表、段落间距和少量加粗。优先保持阅读顺序和列表层级，原文有独立标题或并列事项时，实际添加相应的 Markdown 标记，不给没有标题的短句硬加标题。已有 Markdown 合理时保留，避免重复标记和过度装饰。"
+        XCTAssertTrue(defaults.markdown.contains("先充分理解全文的语义"))
+        XCTAssertTrue(defaults.markdown.contains("即使原文没有标题"))
+        for original in [previous, "不要加标题", "", "  "] {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "version": 2, "markdown": original, "custom": "按我的习惯写", "general": "", "optimize": "尽量简短"
+            ])
+            var rules = try JSONDecoder().decode(PromptInstructions.self, from: data)
+            XCTAssertTrue(rules.migrateDefaults())
+            XCTAssertEqual(rules.markdown, original == previous ? defaults.markdown : original)
+            XCTAssertEqual(rules.custom, "按我的习惯写")
+            XCTAssertEqual(rules.general, "")
+            XCTAssertEqual(rules.optimize, "尽量简短")
+            XCTAssertFalse(rules.migrateDefaults())
+        }
+    }
+
+    func testMarkdownReorganizesOnlySelectionAndRetriesBrokenTokens() async throws {
+        let original = "先讨论，不写代码。支持检索{{来源=截图|截图|照片}}⟦图:ABC⟧。仅供个人使用。"
+        let doc = PromptDocument(draft: [.init(text: "/goal " + original + "\n其他内容")])
+        let range = (doc.composition.raw as NSString).range(of: original)
+        let scope = try PromptScope(doc, selection: range, preset: .markdown, instruction: "删掉个人使用那句。")
+        let formatted = "## 检索需求\n\n- 支持检索{{来源=截图|截图|照片}}⟦图:ABC⟧。\n- 先讨论，不写代码。"
+        let proposal = PromptProposal(text: formatted)
+        let provider = ScriptedProvider([
+            tool("compose", ###"{"text":"## 检索需求"}"###),
+            tool("compose", String(decoding: try JSONEncoder().encode(proposal), as: UTF8.self))
+        ])
+        guard case .finished(let result) = try await PromptSession(scope).run(provider: provider, key: "test")
+        else { return XCTFail() }
+        XCTAssertEqual(result.blocks.first?.text, "/goal " + formatted + "\n其他内容")
+        let requests = await provider.requests
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertTrue(requests.last?.last?.content?.contains("保留未要求改变的原意") == true)
+        XCTAssertTrue(requests.first?.first?.content?.contains("「当前编辑要求」优先于排版偏好") == true)
+        XCTAssertTrue(requests.first?.last?.content?.contains("删掉个人使用那句") == true)
+        XCTAssertFalse(try XCTUnwrap(requests.first).compactMap(\.content).joined().contains("其他内容"))
+        let full = try PromptScope(doc, selection: .init(), preset: .markdown, instruction: "")
+        XCTAssertThrowsError(try full.applying(proposal))
+        XCTAssertNoThrow(try full.applying(.init(text: "/goal " + formatted + "\n其他内容")))
     }
 
     func testMarkdownRequestOnlyOffersFormattingAndCompose() async throws {

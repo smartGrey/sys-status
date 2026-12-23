@@ -1,7 +1,6 @@
 import Foundation
 
-// The saved text uses the library's {{field}} syntax. Only the view collapses
-// a field or an image to a single attachment. All stored offsets are UTF-16.
+// Model offsets use UTF-16 in the expanded text. Labels only exist in the view.
 struct PromptMark: Codable, Equatable {
     var range: NSRange
     var removed: String?
@@ -279,11 +278,11 @@ private enum PromptDifference {
         return result
     }
 
-    // Treat placeholders and pictures as the same indivisible units as the editor.
+    // Treat pictures as the same indivisible units as the editor.
     private static func characters(_ text: Substring) -> [Substring] {
         var result: [Substring] = []
         var start = text.startIndex
-        if text.contains("{{") || text.contains("⟦图:") {
+        if text.contains("⟦图:") {
             for atom in PromptComposition([PromptBlock(text: String(text))]).atoms {
                 guard let range = Range(atom.raw, in: text) else { continue }
                 for i in text[start..<range.lowerBound].indices { result.append(text[i...i]) }
@@ -342,13 +341,31 @@ private enum PromptDifference {
     }
 }
 
+extension Array where Element == PromptBlock {
+    mutating func materialize(_ source: UUID, text: String) {
+        for i in indices where self[i].source == source {
+            self[i].source = nil
+            self[i].text = text
+        }
+    }
+}
+
+struct PromptOccurrence: Equatable, Identifiable {
+    // A source can occur repeatedly, even under parents with the exact same range.
+    let id: [UUID]
+    let source: UUID
+    let range: NSRange
+    let path: [String]
+    var depth: Int { path.count - 1 }
+}
+
 struct PromptComposition {
     struct Span {
         let index: Int
         let range: NSRange
     }
     struct Atom: Equatable {
-        enum Kind: Equatable { case field(PromptField), picture(String) }
+        enum Kind: Equatable { case reference(PromptOccurrence), picture(String) }
         let kind: Kind
         let raw: NSRange
         let display: Int
@@ -366,29 +383,93 @@ struct PromptComposition {
     var length: Int { raw.utf16.count }
     var full: NSRange { NSRange(location: 0, length: length) }
 
-    init(_ blocks: [PromptBlock]) {
+    let library: PromptLibrary?
+    let links: [Span]
+    let references: [PromptOccurrence]
+
+    init(_ blocks: [PromptBlock], library: PromptLibrary? = nil, previewLimit: Int? = nil) {
         self.blocks = blocks
-        var text = "", spans: [Span] = [], atoms: [Atom] = []
-        var offset = 0
-        for (index, part) in blocks.enumerated() where part.enabled && !part.text.isEmpty {
-            if !text.isEmpty && part.inline != true { text += "\n" }
-            let r = NSRange(location: text.utf16.count, length: part.text.utf16.count)
-            spans.append(Span(index: index, range: r))
-            var tokens = PromptField.matches(part.text).map { ($0.0, Atom.Kind.field($0.1)) }
-            for hit in Self.picturePattern.matches(in: part.text, range: NSRange(location: 0, length: r.length)) {
-                tokens.append((hit.range, .picture((part.text as NSString).substring(with: hit.range))))
+        self.library = library
+        var text = "", spans: [Span] = [], occurrences: [PromptOccurrence] = []
+        var tokens: [(NSRange, Atom.Kind)] = []
+        // Use the same separators as PromptLibrary. A parent and its only child
+        // may occupy exactly the same range, so retain traversal order.
+        func visit(_ parts: [PromptBlock], path: [String], ids: [UUID]) {
+            let start = text.utf16.count
+            for (index, part) in parts.enumerated() where part.enabled {
+                if let previewLimit, text.utf16.count >= previewLimit || (path.isEmpty && Task.isCancelled) { break }
+                var body = part.source.flatMap { library?.bodies[$0] } ?? part.text
+                guard !body.isEmpty else {
+                    if path.isEmpty, part.marks?.isEmpty == false {
+                        spans.append(Span(index: index, range: NSRange(location: text.utf16.count, length: 0)))
+                    }
+                    continue
+                }
+                if text.utf16.count > start && part.inline != true { text += "\n" }
+                // Do not walk or typeset the invisible tail of a long preview.
+                // Clip each ancestor and its children at the same UTF-16 offset.
+                if let previewLimit, body.utf16.count > previewLimit - text.utf16.count {
+                    let left = previewLimit - text.utf16.count
+                    guard left > 0 else { break }
+                    body = (body as NSString).substring(to: left)
+                }
+                let range = NSRange(location: text.utf16.count, length: body.utf16.count)
+                if path.isEmpty { spans.append(Span(index: index, range: range)) }
+                if let id = part.source, let entry = library?.entries[id], library?.invalid == false {
+                    let names = path + [entry.title]
+                    let ref = PromptOccurrence(id: ids + [part.id], source: id, range: range, path: names)
+                    occurrences.append(ref)
+                    tokens.append((NSRange(location: range.location, length: 0), .reference(ref)))
+                    visit(entry.blocks, path: names, ids: ref.id)
+                } else {
+                    if body.contains("⟦图:") {
+                        for hit in Self.picturePattern.matches(in: body, range: NSRange(location: 0, length: range.length)) {
+                            tokens.append((hit.range.shifted(range.location), .picture((body as NSString).substring(with: hit.range))))
+                        }
+                    }
+                    text += body
+                }
             }
-            for (local, kind) in tokens.sorted(by: { $0.0.location < $1.0.location }) {
-                let range = local.shifted(r.location)
-                if let last = atoms.last, NSMaxRange(last.raw) > range.location { continue }
-                atoms.append(.init(kind: kind, raw: range, display: range.location - offset))
-                offset += range.length - 1
-            }
-            text += part.text
         }
-        self.raw = text
-        self.atoms = atoms
+        visit(blocks, path: [], ids: [])
+        raw = text
         self.spans = spans
+        links = spans.filter { blocks[$0.index].source != nil }
+        references = occurrences
+        var offset = 0
+        atoms = tokens.map { range, kind in
+            defer { offset += range.length - 1 }
+            return Atom(kind: kind, raw: range, display: range.location - offset)
+        }
+    }
+
+    func normalized(_ selection: NSRange, towardLeft: Bool = false) -> NSRange {
+        var r = selection.clipped(to: length)
+        for link in links {
+            if r.length == 0 {
+                if r.location > link.range.location && r.location < NSMaxRange(link.range) {
+                    return NSRange(location: towardLeft ? link.range.location : NSMaxRange(link.range), length: 0)
+                }
+            } else if NSIntersectionRange(r, link.range).length > 0 {
+                r = NSUnionRange(r, link.range)
+            }
+        }
+        return r
+    }
+
+    // Only the referenced bodies changed. Anchor both endpoints to the same
+    // surrounding text, even when the same entry occurs several times.
+    func remap(_ selection: NSRange, to next: PromptComposition) -> NSRange {
+        let sizes = Dictionary(uniqueKeysWithValues: next.spans.map { (next.blocks[$0.index].id, $0.range.length) })
+        func offset(_ p: Int) -> Int {
+            links.reduce(p) { value, span in
+                guard NSMaxRange(span.range) <= p, let size = sizes[blocks[span.index].id] else { return value }
+                return value + size - span.range.length
+            }
+        }
+        let r = normalized(selection)
+        let start = offset(r.location)
+        return next.normalized(NSRange(location: start, length: offset(NSMaxRange(r)) - start))
     }
 
     func displayRange(_ raw: NSRange) -> NSRange {
@@ -415,14 +496,97 @@ struct PromptComposition {
     }
 
     func splice(_ range: NSRange, with parts: [PromptBlock]) -> [PromptBlock] {
-        var block = blocks.count == 1 && blocks[0].enabled ? blocks[0] : PromptBlock(text: raw)
-        block.replace(range, with: PromptComposition(parts).raw, ai: false)
-        return block.text.isEmpty && block.marks?.isEmpty != false ? [] : [block]
+        replacing(normalized(range), with: PromptComposition(parts, library: library), ai: false)
+    }
+
+    func revising(_ range: NSRange, with text: String) -> [PromptBlock] {
+        replacing(normalized(range), with: PromptComposition([.init(text: text)]), ai: true)
+    }
+
+    func extract(_ selection: NSRange) -> [PromptBlock] {
+        let r = normalized(selection)
+        let text = PromptBlock(text: (raw as NSString).substring(with: r))
+        let included: [(NSRange, PromptBlock)] = links.compactMap { link in
+            guard NSIntersectionRange(r, link.range) == link.range else { return nil }
+            return (link.range.shifted(-r.location), .init(source: blocks[link.index].source))
+        }
+        return split(text, around: included)
+    }
+
+    private func replacing(_ range: NSRange, with inserted: PromptComposition, ai: Bool) -> [PromptBlock] {
+        var flat = PromptBlock(text: raw)
+        if ai {
+            // A diff always compares the immediately preceding draft to the new one.
+            flat.revise(range, to: inserted.raw)
+        } else {
+            if blocks.count == 1 && blocks[0].source == nil && blocks[0].enabled {
+                flat = blocks[0]
+            } else {
+                let marks = spans.flatMap { span in
+                    (blocks[span.index].marks ?? []).map {
+                        PromptMark(range: $0.range.shifted(span.range.location), removed: $0.removed)
+                    }
+                }
+                if !marks.isEmpty { flat.marks = marks }
+            }
+            flat.replace(range, with: inserted.raw, ai: false)
+        }
+        // Rebuild only the plain runs. Links outside the edit retain their
+        // identities. Legacy paragraph separators become explicit newlines.
+        let delta = inserted.length - range.length
+        var retained: [(NSRange, PromptBlock)] = []
+        for span in links {
+            let r = span.range
+            if NSMaxRange(r) <= range.location {
+                retained.append((r, blocks[span.index]))
+            } else if r.location >= NSMaxRange(range) {
+                retained.append((r.shifted(delta), blocks[span.index]))
+            }
+        }
+        for span in inserted.links {
+            retained.append((span.range.shifted(range.location), inserted.blocks[span.index]))
+        }
+        return split(flat, around: retained.sorted { $0.0.location < $1.0.location }) + blocks.filter { !$0.enabled }
+    }
+
+    private func split(_ flat: PromptBlock, around retained: [(NSRange, PromptBlock)]) -> [PromptBlock] {
+        if retained.isEmpty {
+            return flat.text.isEmpty && flat.marks?.isEmpty != false ? [] : [flat]
+        }
+        var result: [PromptBlock] = []
+        var pos = 0
+        func appendText(to end: Int) {
+            let r = NSRange(location: pos, length: end - pos)
+            let marks: [PromptMark] = (flat.marks ?? []).compactMap { mark in
+                if let removed = mark.removed {
+                    guard (pos...end).contains(mark.range.location) else { return nil }
+                    return .init(range: mark.range.shifted(-pos), removed: removed)
+                }
+                let local = NSIntersectionRange(mark.range, r)
+                return local.length > 0 ? .init(range: local.shifted(-pos)) : nil
+            }
+            if r.length > 0 || !marks.isEmpty {
+                result.append(.init(text: (flat.text as NSString).substring(with: r), inline: true,
+                                    marks: marks.isEmpty ? nil : marks))
+            }
+        }
+        for (r, var block) in retained {
+            appendText(to: r.location)
+            block.inline = true
+            result.append(block)
+            pos = NSMaxRange(r)
+        }
+        appendText(to: flat.text.utf16.count)
+        return result
     }
 }
 
-// Display-only runs have no width in the draft. Field/image attachments have
-// width one in the editor, and retain their original syntax in storage.
+struct PromptReferenceRun {
+    let ref: PromptOccurrence
+    var range: NSRange
+}
+
+// Deletion annotations and source labels are display-only.
 struct PromptDisplay {
     struct Removal {
         let range: NSRange
@@ -451,6 +615,34 @@ struct PromptDisplay {
         }
         removals = deletes
     }
+    // A nested label at its parent's start occupies its own display position.
+    // Close children before consuming the next adjacent label or picture.
+    var referenceRuns: [PromptReferenceRun] {
+        guard !composition.references.isEmpty else { return [] }
+        var runs = [PromptReferenceRun](), open = [Int]()
+        var delta = 0
+        func close(through offset: Int) {
+            while let i = open.last {
+                let end = NSMaxRange(runs[i].ref.range)
+                guard end <= offset else { break }
+                let stop = position(end + delta, after: false)
+                runs[i].range.length = stop - runs[i].range.location
+                open.removeLast()
+            }
+        }
+        for atom in composition.atoms {
+            close(through: atom.raw.location)
+            if case .reference(let ref) = atom.kind {
+                open.append(runs.count)
+                let start = position(atom.display, after: true)
+                runs.append(.init(ref: ref, range: NSRange(location: start, length: 0)))
+            }
+            delta += 1 - atom.raw.length
+        }
+        close(through: composition.length)
+        return runs
+    }
+
     private func position(_ n: Int, after: Bool) -> Int {
         var offset = n
         for deletion in removals {
@@ -478,7 +670,9 @@ struct PromptDisplay {
 }
 
 extension PromptDocument {
-    var composition: PromptComposition { PromptComposition(draft) }
+    var composition: PromptComposition {
+        PromptComposition(draft, library: draft.contains { $0.source != nil } ? PromptLibrary(entries) : nil)
+    }
 
     func plainText(_ text: String) -> String {
         var output = text

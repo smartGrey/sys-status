@@ -4,6 +4,58 @@ import XCTest
 
 final class StatusPresentationTests: XCTestCase {
     @MainActor
+    func testHeaderFillIsOptInAndDraggingRestoresUnderPointer() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let area = screen.visibleFrame
+        let original = CGRect(x: area.minX + 32, y: area.minY + 40, width: 520, height: 340)
+        let window = StatusPanelWindow(contentRect: original, styleMask: [.borderless, .resizable, .nonactivatingPanel],
+                                       backing: .buffered, defer: false)
+        window.isMovable = false
+        window.beginPinning = { [weak window] in window?.isMovable = true }
+        func event(_ type: NSEvent.EventType, at point: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: window.convertPoint(fromScreen: point),
+                modifierFlags: [], timestamp: 1, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 2, pressure: 1))
+        }
+        func doubleClick(_ view: PanelDragView) throws {
+            let p = NSPoint(x: original.midX, y: original.maxY - 20)
+            view.mouseDown(with: try event(.leftMouseDown, at: p))
+            view.mouseUp(with: try event(.leftMouseUp, at: p))
+        }
+        let plain = PanelChrome(title: "普通面板", body: NSView(), window: window)
+        plain.layoutSubtreeIfNeeded()
+        try doubleClick(try XCTUnwrap(plain.subviews.compactMap { $0 as? TrackedPanelDragView }.first))
+        XCTAssertEqual(window.frame, original)
+        let body = PanelDragView()
+        let chrome = PanelChrome(title: "测试", body: body, window: window, allowsTitlebarFill: true)
+        chrome.layoutSubtreeIfNeeded()
+        let header = try XCTUnwrap(chrome.subviews.compactMap { $0 as? TrackedPanelDragView }.first)
+        try doubleClick(body)
+        XCTAssertNil(window.frameBeforeFill)
+        try doubleClick(header)
+        XCTAssertEqual(window.frame, area)
+        XCTAssertFalse(window.isMovable)
+        let grab = NSPoint(x: area.minX + area.width * 0.75, y: area.maxY - 19)
+        header.mouseDown(with: try event(.leftMouseDown, at: grab))
+        header.mouseDragged(with: try event(.leftMouseDragged, at: NSPoint(x: grab.x + 1, y: grab.y - 1)))
+        XCTAssertFalse(window.isMovable)
+        XCTAssertEqual(window.frame, area)
+        let first = NSPoint(x: grab.x - 24, y: grab.y - 30)
+        header.mouseDragged(with: try event(.leftMouseDragged, at: first))
+        XCTAssertTrue(window.isMovable)
+        XCTAssertNil(window.frameBeforeFill)
+        XCTAssertEqual(window.frame.size, original.size)
+        XCTAssertEqual(window.frame.minX + original.width * 0.75, first.x, accuracy: 1)
+        XCTAssertEqual(window.frame.maxY, first.y + 19, accuracy: 1)
+        let restored = window.frame
+        let second = NSPoint(x: first.x + 12, y: first.y - 16)
+        header.mouseDragged(with: try event(.leftMouseDragged, at: second))
+        header.mouseUp(with: try event(.leftMouseUp, at: second))
+        XCTAssertEqual(window.frame, restored.offsetBy(dx: 12, dy: -16))
+        XCTAssertNil(window.frameBeforeFill)
+    }
+
+    @MainActor
     func testPromptGlyphUsesOpaqueInkAndTransparentText() throws {
         for name in [NSAppearance.Name.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua] {
             let mode = try XCTUnwrap(NSAppearance(named: name))
@@ -273,22 +325,65 @@ final class StatusPresentationTests: XCTestCase {
     }
 
     @MainActor
-    func testHoverResolvesOnlyLocalProxyAndIncludesDisplayTop() {
+    func testHoverUsesStatusButtonProxyOnVisibleReplica() throws {
+        let screen = try XCTUnwrap(NSScreen.screens.first)
+        let entry = StatusEntry()
+        defer { entry.removeForExit() }
+        entry.updatePrompts(true)
+        let proxy = Int(UInt32.max) + 1
+        let source = screen.frame.offsetBy(dx: -screen.frame.width, dy: 96)
+        let button = CGRect(x: source.maxX - 240, y: source.maxY - 26, width: entry.item.length, height: 22)
+        let replica = button.offsetBy(dx: screen.frame.width, dy: -96)
+        let bar: [String: Any] = [
+            kCGWindowBounds as String: CGRect(x: screen.frame.minX, y: 0, width: screen.frame.width, height: 30).dictionaryRepresentation,
+            kCGWindowIsOnscreen as String: true, kCGWindowAlpha as String: 1.0,
+            kCGWindowLayer as String: Int(CGWindowLevelForKey(.mainMenuWindow))
+        ]
+        let network = try XCTUnwrap(entry.region(.network, of: replica))
+        let prompts = try XCTUnwrap(entry.region(.prompts, of: replica))
+        var front = 0
+        var shown: [StatusHover.Hit] = []
+        let hover = StatusHover(resolve: { point in
+            entry.hoverSample(at: point, on: screen, button: (button, source, proxy)) { point, target, number in
+                let hit = StatusHover.frontWindow(statusButtonWindowNumber: number) { $0 == proxy ? 37 : front }
+                return hit == 37 && StatusHover.matchesMenuBar(bar, at: point, screen: target.frame,
+                                                               primaryTop: screen.frame.maxY)
+            }
+        }, present: { shown.append($0) })
+        defer { hover.cancel() }
+        let a = CGPoint(x: network.midX, y: network.midY)
+        let b = CGPoint(x: prompts.midX, y: prompts.midY)
+        hover.sample(at: a, moved: true, now: 0)
+        hover.sample(at: b, moved: true, now: 0.12)
+        hover.sample(at: b, moved: false, now: 0.27)
+        XCTAssertTrue(shown.isEmpty)
+        hover.sample(at: b, moved: false, now: 0.29)
+        XCTAssertEqual(shown, [.init(module: .prompts, anchor: prompts, screen: screen)])
+
+        front = 42 // A covering app must not be skipped to reach the bar.
+        hover.sample(at: a, moved: true, now: 1)
+        hover.sample(at: a, moved: false, now: 1.2)
+        XCTAssertEqual(shown.count, 1)
+    }
+
+    @MainActor
+    func testHoverResolvesOnlyOwnButtonProxyAndIncludesDisplayTop() {
         let display = CGRect(x: -100, y: 200, width: 400, height: 600)
         let top = CGPoint(x: 0, y: 800)
         XCTAssertTrue(StatusHover.contains(top, on: display))
         XCTAssertFalse(StatusHover.contains(top, on: display.offsetBy(dx: 0, dy: 600)))
         XCTAssertFalse(StatusHover.contains(.init(x: 300, y: 790), on: display))
         let proxy = Int(UInt32.max) + 1
-        func resolve(_ local: Int?, front: Int = 0) -> Int {
-            StatusHover.frontWindow(localButton: local) { $0 == 0 ? front : 37 }
+        func resolve(_ number: Int, front: Int = 0) -> Int {
+            StatusHover.frontWindow(statusButtonWindowNumber: number) { $0 == 0 ? front : 37 }
         }
         XCTAssertEqual(resolve(proxy), 37)
         XCTAssertEqual(resolve(proxy, front: 23), 23)
         XCTAssertEqual(resolve(proxy, front: -1), -1)
-        XCTAssertEqual(resolve(nil), 0)
+        XCTAssertEqual(resolve(0), 0)
+        XCTAssertEqual(resolve(-1), 0)
         XCTAssertEqual(resolve(21), 0)
-        XCTAssertEqual(StatusHover.frontWindow(localButton: proxy) { _ in 0 }, 0)
+        XCTAssertEqual(StatusHover.frontWindow(statusButtonWindowNumber: proxy) { _ in 0 }, 0)
     }
 
     @MainActor

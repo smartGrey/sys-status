@@ -1,0 +1,225 @@
+import SwiftUI
+
+/// Use one opaque path over a clear window. No rectangular backdrop blur or window shadow.
+private final class QuickSurface: NSView {
+    private let radius: CGFloat
+    init(radius: CGFloat) {
+        self.radius = radius
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var isOpaque: Bool { false }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.clear.setFill()
+        dirtyRect.fill(using: .copy)
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let pixel = 1 / (window?.backingScaleFactor ?? 1)
+        let rect = bounds.insetBy(dx: pixel / 2, dy: pixel / 2)
+        let shape = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        NSColor(
+            srgbRed: dark ? 0.145 : 0.985, green: dark ? 0.15 : 0.985,
+            blue: dark ? 0.165 : 0.992, alpha: 1
+        ).setFill()
+        shape.fill()
+        NSColor.labelColor.withAlphaComponent(dark ? 0.26 : 0.28).setStroke()
+        shape.lineWidth = pixel
+        shape.stroke()
+    }
+
+    static func configure(_ panel: NSPanel) {
+        panel.hidesOnDeactivate = false
+        panel.worksWhenModal = true
+        panel.level = .init(rawValue: NSWindow.Level.screenSaver.rawValue - 1)
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        panel.animationBehavior = .none
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+    }
+}
+
+private final class Query: NSTextView {
+    weak var owner: PromptQuickPanel?
+    override var needsPanelToBecomeKey: Bool { true }
+    override func keyDown(with event: NSEvent) {
+        if !hasMarkedText(),
+            event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+        {
+            switch event.keyCode {
+            case 125:
+                owner?.search.move(1)
+                return
+            case 126:
+                owner?.search.move(-1)
+                return
+            case 36, 48, 76:
+                if !event.isARepeat { owner?.choose() }
+                return
+            case 53:
+                owner?.finish?(nil)
+                return
+            default: break
+            }
+        }
+        super.keyDown(with: event)
+    }
+    override func didChangeText() {
+        super.didChangeText()
+        if !hasMarkedText() { owner?.search.search(string) }
+    }
+    override func unmarkText() {
+        super.unmarkText()
+        owner?.search.search(string)
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if string.isEmpty {
+            ("搜索提示词" as NSString).draw(
+                at: NSPoint(x: 5, y: 4),
+                withAttributes: [
+                    .foregroundColor: NSColor.labelColor.withAlphaComponent(0.62),
+                    .font: NSFont.systemFont(ofSize: 17),
+                ])
+        }
+    }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
+            switch event.charactersIgnoringModifiers {
+            case "a": selectAll(nil)
+            case "x": cut(nil)
+            case "c": copy(nil)
+            case "v": pasteAsPlainText(nil)
+            default: return super.performKeyEquivalent(with: event)
+            }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+@MainActor
+final class PromptQuickPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    let search: PromptReferenceSearch
+    var finish: ((UUID?) -> Void)?
+    private let query = Query()
+    private let tips = NSTextField(labelWithString: "")
+    private var clicks: Any?
+    private var localClicks: Any?
+    private var showing = false
+
+    init(search: PromptReferenceSearch, shortcut: String) {
+        self.search = search
+        super.init(
+            contentRect: NSRect(x: 0, y: 0, width: 470, height: 322),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        isFloatingPanel = true
+        title = "快速取用提示词"
+        QuickSurface.configure(self)
+        let surface = QuickSurface(radius: 17)
+        contentView = surface
+        let icon = NSImageView(frame: NSRect(x: 19, y: 284, width: 20, height: 20))
+        icon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+        icon.contentTintColor = .secondaryLabelColor
+        surface.addSubview(icon)
+        query.owner = self
+        query.isRichText = false
+        query.drawsBackground = false
+        query.font = .systemFont(ofSize: 17)
+        query.isAutomaticQuoteSubstitutionEnabled = false
+        query.isAutomaticTextReplacementEnabled = false
+        query.isAutomaticSpellingCorrectionEnabled = false
+        query.textContainerInset = NSSize(width: 0, height: 4)
+        query.maxSize = NSSize(width: 64000, height: 32)
+        query.textContainer?.widthTracksTextView = false
+        query.textContainer?.containerSize = .init(width: 64000, height: 32)
+        query.isHorizontallyResizable = true
+        query.isVerticallyResizable = false
+        query.frame = NSRect(x: 0, y: 0, width: 402, height: 32)
+        query.setAccessibilityLabel("搜索提示词")
+        let scroll = NSScrollView(frame: NSRect(x: 46, y: 277, width: 402, height: 32))
+        scroll.drawsBackground = false
+        scroll.documentView = query
+        surface.addSubview(scroll)
+        for y in [266, 34] {
+            let line = NSBox(frame: NSRect(x: 0, y: y, width: 470, height: 1))
+            line.boxType = .separator
+            surface.addSubview(line)
+        }
+        let results = NSHostingView(
+            rootView: PromptReferenceRows(search: search, quick: true) { [weak self] id in
+                guard let self, !self.query.hasMarkedText() else { return }
+                self.search.select(id)
+                self.choose()
+            })
+        results.sizingOptions = []
+        results.frame = NSRect(x: 9, y: 43, width: 452, height: 215)
+        surface.addSubview(results)
+        let key = NSTextField(labelWithString: shortcut + "  唤起面板")
+        key.frame = NSRect(x: 20, y: 8, width: 134, height: 18)
+        tips.frame = NSRect(x: 154, y: 8, width: 296, height: 18)
+        tips.alignment = .right
+        for label in [key, tips] {
+            label.font = .systemFont(ofSize: 11.5)
+            label.textColor = .secondaryLabelColor
+            surface.addSubview(label)
+        }
+    }
+
+    func present(on screen: NSScreen, action: String) {
+        tips.stringValue = action
+        let area = screen.visibleFrame
+        setFrameOrigin(
+            .init(x: (area.midX - frame.width / 2).rounded(), y: (area.midY - frame.height / 2).rounded())
+        )
+        showing = true
+        makeFirstResponder(query)
+        makeKeyAndOrderFront(nil)
+        orderFrontRegardless()
+        let buttons: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        clicks = NSEvent.addGlobalMonitorForEvents(matching: buttons) { [weak self] _ in
+            self?.finish?(nil)
+        }
+        localClicks = NSEvent.addLocalMonitorForEvents(matching: buttons) { [weak self] event in
+            if event.window !== self { self?.finish?(nil) }
+            return event
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(deactivated),
+            name: NSWorkspace.didActivateApplicationNotification, object: nil)
+    }
+
+    @objc private func deactivated() {
+        if showing { finish?(nil) }
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        if showing { finish?(nil) }
+    }
+
+    func choose() {
+        if let current = search.current { finish?(current) }
+    }
+
+    func dismiss() {
+        showing = false
+        if let clicks {
+            NSEvent.removeMonitor(clicks)
+            self.clicks = nil
+        }
+        if let localClicks {
+            NSEvent.removeMonitor(localClicks)
+            self.localClicks = nil
+        }
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        orderOut(nil)
+    }
+}

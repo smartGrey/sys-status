@@ -37,9 +37,16 @@ struct PanelContent {
 class StatusPanelWindow: NSPanel {
     var togglePinned: (() -> Void)?
     var beginPinning: (() -> Void)?
+    var keepPreviewOpen: (() -> Void)?
     var dismissPanel: (() -> Void)?
     var pinChanged: ((Bool) -> Void)?
     var protectsInteraction: () -> Bool = { false }
+    var willResizePanel: (() -> Void)?
+    var pinsOnFill = false
+    // A reused panel can next open on a different display. Keep the restore
+    // frame local to this presentation, independent of AppKit's zoom history.
+    private(set) var frameBeforeFill: NSRect?
+    private var animatingFill = false
     var hasActiveTextInput: Bool {
         // AppKit keeps the first responder across orderOut. A reused hover
         // preview can still reference the previous editor without receiving input.
@@ -51,11 +58,57 @@ class StatusPanelWindow: NSPanel {
     override func cancelOperation(_ sender: Any?) { dismissPanel?() }
 
     override func orderOut(_ sender: Any?) {
+        frameBeforeFill = nil
         BackgroundCursor.end(in: self)
         super.orderOut(sender)
     }
 
+    override func animationResizeTime(_ newFrame: NSRect) -> TimeInterval {
+        animatingFill ? 0.16 : super.animationResizeTime(newFrame)
+    }
+
+    func toggleFill() {
+        guard let screen, !animatingFill, !inLiveResize, attachedSheet == nil, !protectsInteraction() else { return }
+        keepPreviewOpen?()
+        willResizePanel?()
+        let previous = frameBeforeFill
+        if previous == nil && pinsOnFill { beginPinning?() }
+        frameBeforeFill = previous == nil ? frame : nil
+        // AppKit sends both live-resize delegate callbacks inside animated setFrame.
+        // Neither callback should pin the panel or persist the temporary size.
+        animatingFill = isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        defer { animatingFill = false }
+        setFrame(previous ?? screen.visibleFrame, display: true, animate: animatingFill)
+    }
+
+    func resumeFill(restoring previous: NSRect, on screen: NSScreen) {
+        let area = screen.visibleFrame
+        frameBeforeFill = StatusPanelGeometry.pinnedFrame(size: previous.size, previous: previous, within: area)
+        if frame != area {
+            willResizePanel?()
+            setFrame(area, display: true)
+        }
+    }
+
+    func beginUserResize() {
+        guard !animatingFill else { return }
+        willResizePanel?()
+        frameBeforeFill = nil
+        beginPinning?()
+    }
+
+    var userResizedSize: NSSize? { animatingFill || frameBeforeFill != nil ? nil : frame.size }
+
+    fileprivate func restoreForDrag(from start: NSPoint, to point: NSPoint) {
+        guard let previous = frameBeforeFill else { return }
+        willResizePanel?()
+        frameBeforeFill = nil
+        let rect = StatusPanelGeometry.draggedFrame(size: previous.size, filled: frame, from: start, to: point)
+        setFrame(rect, display: true)
+    }
+
     func place(size: NSSize, under anchor: NSRect, on screen: NSScreen, trailing: Bool = false) {
+        guard frameBeforeFill == nil else { return }
         let bounds = (isMovable ? self.screen ?? screen : screen).visibleFrame.insetBy(dx: 8, dy: 0)
         let rect = isMovable ? StatusPanelGeometry.pinnedFrame(size: size, previous: frame, within: bounds)
             : StatusPanelGeometry.frame(size: size, under: anchor, within: bounds, trailing: trailing)
@@ -89,19 +142,34 @@ final class PanelPinButton: NSButton {
 @MainActor
 class PanelDragView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    fileprivate var doubleClick: ((NSPoint) -> Void)?
     private var start: (point: NSPoint, origin: NSPoint)?
+    private var dragging = false
     override func mouseDown(with event: NSEvent) {
         guard let window else { return }
+        dragging = false
         start = (Self.screenPoint(event, in: window), window.frame.origin)
     }
-    override func mouseUp(with event: NSEvent) { start = nil }
+    override func mouseUp(with event: NSEvent) {
+        defer { start = nil }
+        guard start != nil, !dragging, event.clickCount == 2, !event.modifierFlags.contains(.control) else { return }
+        doubleClick?(event.locationInWindow)
+    }
     override func mouseDragged(with event: NSEvent) {
         guard let start, let panel = window as? StatusPanelWindow else { return }
         let point = Self.screenPoint(event, in: panel)
         let dx = point.x - start.point.x
         let dy = point.y - start.point.y
-        guard abs(dx) + abs(dy) >= 3 || panel.isMovable else { return }
-        panel.beginPinning?()
+        if !dragging {
+            guard abs(dx) + abs(dy) >= 3 || (panel.isMovable && doubleClick == nil) else { return }
+            dragging = true
+            panel.beginPinning?()
+            if panel.frameBeforeFill != nil {
+                panel.restoreForDrag(from: start.point, to: point)
+                self.start = (point, panel.frame.origin)
+                return
+            }
+        }
         panel.setFrameOrigin(NSPoint(x: start.origin.x + dx, y: start.origin.y + dy))
     }
     static func screenPoint(_ event: NSEvent, in window: NSWindow) -> NSPoint {
@@ -163,7 +231,7 @@ final class PanelChrome: NSView {
     private let leadingControl: NSView?
     private let afterTitle: NSView?
     init(title: String, body: NSView, window: StatusPanelWindow, accessory: NSView? = nil, leadingControl: NSView? = nil,
-         afterTitle: NSView? = nil) {
+         afterTitle: NSView? = nil, allowsTitlebarFill: Bool = false) {
         self.afterTitle = afterTitle
         self.leadingControl = leadingControl
         self.accessory = accessory
@@ -185,6 +253,13 @@ final class PanelChrome: NSView {
         if let leadingControl { addSubview(leadingControl) }
         if let afterTitle { addSubview(afterTitle) }
         self.title.isHidden = title.isEmpty
+        if allowsTitlebarFill {
+            header.doubleClick = { [weak self, weak window] point in
+                guard let self, let parent = superview, !self.title.frame.contains(convert(point, from: nil)),
+                      hitTest(parent.convert(point, from: nil)) === header else { return }
+                window?.toggleFill()
+            }
+        }
         window.pinChanged = { [weak pin] in pin?.update($0) }
         window.contentView = self
     }
@@ -232,8 +307,10 @@ final class PanelChrome: NSView {
             titleRight = accessory.frame.minX
         }
         title.frame = NSRect(x: 16, y: header.frame.midY - 12, width: max(0, titleRight - 22), height: 20)
-        if let afterTitle {
+        if afterTitle != nil || header.doubleClick != nil {
             title.frame.size.width = min(title.frame.width, title.intrinsicContentSize.width)
+        }
+        if let afterTitle {
             let start = title.frame.maxX + 20
             let width = min(afterTitle.intrinsicContentSize.width, max(0, titleRight - start - 22))
             afterTitle.frame = NSRect(x: start, y: header.frame.midY - 16, width: width, height: 30)

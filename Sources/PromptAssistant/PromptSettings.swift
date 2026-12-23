@@ -7,19 +7,31 @@ struct PromptSettings: View {
     @State private var editing: UUID?
     @State private var keys = [UUID: String]()
     @State private var status = ""
+    @State private var saveError = ""
     @State private var saving = false
     @State private var requestTask: Task<Void, Never>?
     private var pending: Bool { saving || requestTask != nil }
-    @State private var rules = false
+    @State private var rules: PromptInstructions
+    @State private var rulePage = PromptInstructions.Page.general
+    @State private var shortcut: ShortcutBinding?
+    @State private var page: PromptSettingsPage
+    @State private var shortcutError = ""
 
     private var changed: Bool {
+        connectionsChanged || rules != owner.document.instructions || shortcut != owner.document.quickShortcut
+    }
+
+    private var connectionsChanged: Bool {
         active != owner.document.selectedConnection || connections != owner.document.connections
             || keys.values.contains { !$0.promptTrimmed.isEmpty }
     }
 
-    init(owner: PromptController) {
+    init(owner: PromptController, initialPage: PromptSettingsPage = .connections) {
         self.owner = owner
         let document = owner.document
+        _rules = State(initialValue: document.instructions)
+        _shortcut = State(initialValue: document.quickShortcut)
+        _page = State(initialValue: initialPage)
         _connections = State(initialValue: document.connections)
         _active = State(initialValue: document.selectedConnection)
         _editing = State(initialValue: document.selectedConnection ?? document.connections.first?.id)
@@ -27,12 +39,61 @@ struct PromptSettings: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("提示词助手设置").font(.headline)
-                Spacer()
-                Button("系统提示词设置") { rules = true }
-            }.padding(16).disabled(pending)
+            PromptSettingsToolbar(page: Binding(get: { page }, set: { next in
+                guard next != page else { return }
+                owner.quick.stopRecording()
+                NSApp.currentEvent?.window?.makeFirstResponder(nil)
+                page = next
+            }))
+                .frame(height: 52).disabled(pending)
             Divider()
+            ZStack {
+                ForEach(PromptSettingsPage.allCases, id: \.self) { item in
+                    content(item)
+                        .opacity(item == page ? 1 : 0)
+                        .disabled(pending || item != page)
+                        .allowsHitTesting(item == page)
+                        .accessibilityHidden(item != page)
+                }
+            }
+            .frame(height: 410)
+            Divider()
+            HStack {
+                if page == .instructions {
+                    let value = PromptInstructions()[keyPath: rulePage.key]
+                    Button("恢复默认") { rules[keyPath: rulePage.key] = value }
+                        .disabled(rules[keyPath: rulePage.key] == value || saving)
+                }
+                if !saveError.isEmpty {
+                    Text(saveError).font(.caption).foregroundStyle(.red).lineLimit(3)
+                } else if page == .connections {
+                    Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                }
+                Spacer()
+                if pending { ProgressView().controlSize(.small) }
+                Button(requestTask == nil ? "取消" : "停止") {
+                    if let requestTask { requestTask.cancel() }
+                    else { owner.dialog = nil }
+                }.keyboardShortcut(.cancelAction).disabled(saving)
+                Button("保存") { save() }.keyboardShortcut(.defaultAction).disabled(pending || !changed)
+            }.padding(14)
+        }.frame(width: 660).interactiveDismissDisabled(pending)
+        .onChange(of: editing) { status = "" }
+        .onDisappear { owner.quick.stopRecording() }
+    }
+
+    @ViewBuilder private func content(_ item: PromptSettingsPage) -> some View {
+        switch item {
+        case .instructions:
+            PromptRulesEditor(rules: $rules, page: $rulePage, saved: owner.document.instructions)
+        case .quick:
+            PromptQuickSettings(quick: owner.quick, shortcut: $shortcut, error: $shortcutError)
+        case .connections:
+            connectionPage
+        }
+    }
+
+    private var connectionPage: some View {
             HStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -81,25 +142,12 @@ struct PromptSettings: View {
                         key: Binding(get: { keys[id] ?? "" }, set: { keys[id] = $0 }),
                         requestTask: $requestTask, status: $status, usage: owner.usage,
                         remove: { remove(id) }).id(id)
+                        .environment(\.promptConnectionVisible, page == .connections)
                 } else {
                     ContentUnavailableView("添加一个 API 连接", systemImage: "network",
                         description: Text("选择服务商预设，或填写自定义的 OpenAI 兼容地址。"))
                 }
-            }.frame(height: 378).disabled(pending)
-            Divider()
-            HStack {
-                Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(3)
-                Spacer()
-                if pending { ProgressView().controlSize(.small) }
-                Button(requestTask == nil ? "取消" : "停止") {
-                    if let requestTask { requestTask.cancel() }
-                    else { owner.dialog = nil }
-                }.keyboardShortcut(.cancelAction).disabled(saving)
-                Button("保存") { save() }.keyboardShortcut(.defaultAction).disabled(pending || !changed)
-            }.padding(14)
-        }.frame(width: 636).interactiveDismissDisabled(pending)
-        .onChange(of: editing) { status = "" }
-        .sheet(isPresented: $rules) { PromptRulesEditor(owner: owner) }
+            }
     }
 
     private func remove(_ id: UUID) {
@@ -117,45 +165,58 @@ struct PromptSettings: View {
     }
 
     private func save() {
+        owner.quick.stopRecording()
+        saveError = ""
+        let updateAPI = connectionsChanged
         let old = owner.document.connections
+        func invalid(_ text: String) {
+            status = text
+            page = .connections
+        }
         var next = connections
-        for i in next.indices {
+        for i in next.indices where updateAPI {
             let item = next[i]
             let original = old.first { $0.id == item.id }
-            guard !item.name.promptTrimmed.isEmpty else { status = "请填写连接名称"; return }
+            guard !item.name.promptTrimmed.isEmpty else { invalid("请填写连接名称"); return }
             guard item.baseURL != nil, item.model != nil else {
-                status = "请检查「\(item.name)」的地址和所选模型"; return
+                invalid("请检查「\(item.name)」的地址和所选模型"); return
             }
             if !item.canReuseKey(from: original) && (keys[item.id] ?? "").promptTrimmed.isEmpty {
-                status = "请为「\(item.name)」输入密钥，新地址不会沿用旧密钥"; return
+                invalid("请为「\(item.name)」输入密钥，新地址不会沿用旧密钥"); return
             }
             if let value = keys[item.id], !value.promptTrimmed.isEmpty {
-                guard let token = try? PromptKeychain.checked(value) else { status = "请检查 API Key"; return }
+                guard let token = try? PromptKeychain.checked(value) else { invalid("请检查 API Key"); return }
                 next[i].keySuffix = PromptKeychain.hint(token)
                 next[i].credentialID = UUID()
             }
         }
+        let candidate: PromptQuickController.Prepared?
+        do { candidate = try owner.quick.prepare(shortcut) }
+        catch { shortcutError = error.localizedDescription; page = .quick; return }
         saving = true
         let items = next, chosen = active, secrets = keys
         Task {
-            defer { saving = false }
+            defer { candidate?.discard(); saving = false }
             var created: [PromptKeychain] = []
             do {
-                for item in items {
+                for item in items where updateAPI {
                     if let key = secrets[item.id], !key.promptTrimmed.isEmpty {
                         try await Task.detached { try item.credentials.save(key) }.value
                         created.append(item.credentials)
                     }
                 }
-                if let selected = items.first(where: { $0.id == chosen }) {
+                if updateAPI, let selected = items.first(where: { $0.id == chosen }) {
                     _ = try await Task.detached { try selected.credentials.read() }.value
                 }
-                let before = owner.document
-                var doc = before
-                doc.connections = items
-                doc.selectedConnection = chosen
+                var doc = owner.document
+                if updateAPI {
+                    doc.connections = items
+                    doc.selectedConnection = chosen
+                }
+                doc.instructions = rules
+                doc.quickShortcut = shortcut
                 try owner.commitDocument(doc)
-                if before.connection != doc.connection { owner.agent.cancel() }
+                owner.quick.adopt(candidate)
                 for item in old where !items.contains(where: { $0.credentials.account == item.credentials.account }) {
                     do { try await Task.detached { try item.credentials.remove() }.value }
                     catch { owner.issue = "已保存连接，旧密钥未能从系统钥匙串移除" }
@@ -164,13 +225,20 @@ struct PromptSettings: View {
                 owner.dialog = nil
             } catch {
                 for key in created { try? await Task.detached { try key.remove() }.value }
-                status = error.localizedDescription
+                if updateAPI { invalid(error.localizedDescription) }
+                else if page == .quick { shortcutError = error.localizedDescription }
+                else { saveError = error.localizedDescription }
             }
         }
     }
 }
 
+private extension EnvironmentValues {
+    @Entry var promptConnectionVisible = true
+}
+
 private struct PromptConnectionEditor: View {
+    @Environment(\.promptConnectionVisible) private var visible
     @Binding var connection: PromptConnection
     let original: PromptConnection?
     @Binding var key: String
@@ -186,7 +254,6 @@ private struct PromptConnectionEditor: View {
     @State private var manual = ""
     @State private var discovered: [PromptModel] = []
     @State private var fetching = false
-    @State private var suffix: String?
     @State private var search = ""
 
     private var displayName: String { connection.name.promptTrimmed.isEmpty ? "新连接" : connection.name }
@@ -265,13 +332,8 @@ private struct PromptConnectionEditor: View {
             .onChange(of: connection.selected) { status = "" }
             .onChange(of: key) { discovered = []; status = "" }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in hideKey() }
+            .onChange(of: visible) { _, shown in if !shown { hideKey() } }
             .onDisappear { hideKey(); requestTask?.cancel() }
-            .task(id: connection.id) {
-                if mayReuse, connection.keySuffix == nil {
-                    let store = connection.credentials
-                    suffix = try? await Task.detached { PromptKeychain.hint(try store.read()) }.value
-                }
-            }
     }
 
     private var connectionFields: some View {
@@ -326,7 +388,7 @@ private struct PromptConnectionEditor: View {
                         TextField("API Key", text: Binding(get: { self.revealed ?? revealed },
                                                            set: { key = $0; self.revealed = $0 }))
                     } else {
-                        SecureField(mayReuse ? "•••••••• " + (suffix ?? connection.keySuffix ?? "已保存") : "填写密钥", text: $key)
+                        SecureField(mayReuse ? "•••••••• " + (connection.keySuffix ?? "已保存") : "填写密钥", text: $key)
                     }
                     Button { toggleReveal() } label: {
                         Image(systemName: revealed == nil ? "eye" : "eye.slash")

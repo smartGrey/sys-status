@@ -21,6 +21,11 @@
 		B3F7C3F50943098119B44B50 /* RecentUpdatePackages.swift in Sources */ = {isa = PBXBuildFile; fileRef = C669D9D9E98B163AABFE50D0 /* RecentUpdatePackages.swift */; };
 		4D463947ABFC8DACBB33F36A /* AppDataFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A89DC8A58C98C5C05DB18F1D /* AppDataFiles.swift */; };
 		C159A061033AD65AE02ECD41 /* SleepService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B48DE956E61C4DFE9CAEBCD8 /* SleepService.swift */; };
+		B3914DFE781924EC4C23000A = {isa = PBXBuildFile; fileRef = B3914DFE781924EC4C230000; };
+		B3914DFE781924EC4C23000B = {isa = PBXBuildFile; fileRef = B3914DFE781924EC4C230001; };
+		B3914DFE781924EC4C23000E = {isa = PBXBuildFile; fileRef = B3914DFE781924EC4C230004; };
+		B3914DFE781924EC4C23000F = {isa = PBXBuildFile; fileRef = B3914DFE781924EC4C230005; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		B3914DFE781924EC4C230010 = {isa = PBXBuildFile; fileRef = B48DE956E61C4DFE9CAEBCD8; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -52,6 +57,13 @@
 			remoteGlobalIDString = DD61A9DA4DAB338756ED9149;
 			remoteInfo = NetRateUpdater;
 		};
+		B3914DFE781924EC4C230019 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 244210E48437B6556980A702;
+			proxyType = 1;
+			remoteGlobalIDString = B3914DFE781924EC4C230017;
+			remoteInfo = NetRatePromptPalette;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -78,6 +90,15 @@
 			name = "Embed Helpers";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B3914DFE781924EC4C230016 /* Embed Prompt Palette */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Helpers;
+			dstSubfolderSpec = 1;
+			files = (B3914DFE781924EC4C23000F, );
+			name = "Embed Prompt Palette";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -97,6 +118,12 @@
 		E66B11E541C659C5126F91C3 /* UpdateWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = UpdateWorkspace.swift; path = Sources/LocalUpdates/UpdateWorkspace.swift; sourceTree = SOURCE_ROOT; };
 		C669D9D9E98B163AABFE50D0 /* RecentUpdatePackages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RecentUpdatePackages.swift; path = Sources/LocalUpdates/RecentUpdatePackages.swift; sourceTree = SOURCE_ROOT; };
 		A89DC8A58C98C5C05DB18F1D /* AppDataFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppDataFiles.swift; path = Sources/Persistence/AppDataFiles.swift; sourceTree = SOURCE_ROOT; };
+		B3914DFE781924EC4C230000 /* Palette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PromptPalette/Palette.swift; sourceTree = SOURCE_ROOT; };
+		B3914DFE781924EC4C230001 /* Session.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = PromptPalette/Session.m; sourceTree = SOURCE_ROOT; };
+		B3914DFE781924EC4C230002 /* Session.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = PromptPalette/Session.h; sourceTree = SOURCE_ROOT; };
+		B3914DFE781924EC4C230003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = PromptPalette/Info.plist; sourceTree = SOURCE_ROOT; };
+		B3914DFE781924EC4C230004 /* PaletteLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/PromptAssistant/Quick/PaletteLink.swift; sourceTree = SOURCE_ROOT; };
+		B3914DFE781924EC4C230005 /* NetRatePromptPalette.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = NetRatePromptPalette.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -167,6 +194,7 @@
 		0A3E27B8CA818264D75C8D81 /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				B3914DFE781924EC4C230005 /* NetRatePromptPalette.app */,
 				CBC93892ED134FFEB454AED9 /* NetRateSleepHelper */,
 				C7DD6A271BEEDA539124C6C6 /* NetRateUpdater */,
 				6B6379FB623BEE82F7B82160 /* 状态栏扩展.app */,
@@ -192,6 +220,7 @@
 			children = (
 				FC4A695F02A8A53A129DCB9A /* App */,
 				2EB56BE3C2D93CDAB0C52E67 /* Sources */,
+				B3914DFE781924EC4C230014 /* PromptPalette */,
 				240DD6ABA02B1E3EB3C0CD48 /* SleepHelper */,
 				C96E56C6074A3AED5E04399C /* UpdateHelper */,
 				39FDEC1194D94212B871A28B /* Tests */,
@@ -222,6 +251,18 @@
 			name = UpdateHelper;
 			sourceTree = "<group>";
 		};
+		B3914DFE781924EC4C230014 /* PromptPalette */ = {
+			isa = PBXGroup;
+			children = (
+				B3914DFE781924EC4C230000 /* Palette.swift */,
+				B3914DFE781924EC4C230001 /* Session.m */,
+				B3914DFE781924EC4C230002 /* Session.h */,
+				B3914DFE781924EC4C230003 /* Info.plist */,
+				B3914DFE781924EC4C230004 /* PaletteLink.swift */,
+			);
+			name = PromptPalette;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -232,6 +273,7 @@
 				047DD7481B164FC1347A7F01 /* Sources */,
 				673A0E9650DF13CFF44B1884 /* Frameworks */,
 				8ECC8B5D05B79F879ACDF1A2 /* Resources */,
+				B3914DFE781924EC4C230016 /* Embed Prompt Palette */,
 				A8AAA957D8C840B38267B03E /* Embed Helpers */,
 				570DD89477C6402D8FDD1123 /* Embed LaunchDaemon Plist */,
 			);
@@ -239,6 +281,7 @@
 			);
 			dependencies = (
 				C78631951368404CBE5A1D32 /* PBXTargetDependency */,
+				B3914DFE781924EC4C23001A /* PBXTargetDependency */,
 				18AD7A8CD2C2D796D2B56B19 /* PBXTargetDependency */,
 				15645187B91DB3593E5CDDCD /* PBXTargetDependency */,
 			);
@@ -316,6 +359,17 @@
 			productReference = C7DD6A271BEEDA539124C6C6 /* NetRateUpdater */;
 			productType = "com.apple.product-type.tool";
 		};
+		B3914DFE781924EC4C230017 /* NetRatePromptPalette */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B3914DFE781924EC4C230018;
+			buildPhases = (B3914DFE781924EC4C230015, );
+			buildRules = ();
+			dependencies = ();
+			name = NetRatePromptPalette;
+			productName = NetRatePromptPalette;
+			productReference = B3914DFE781924EC4C230005;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -337,6 +391,7 @@
 			projectRoot = "";
 			targets = (
 				EA16F0BA1BA64466B7F3DAED /* NetRateSleepHelper */,
+				B3914DFE781924EC4C230017 /* NetRatePromptPalette */,
 				DD61A9DA4DAB338756ED9149 /* NetRateUpdater */,
 				7557544C4E541E5493A857EF /* NetRate */,
 				BA95863F21F825077995DD01 /* NetRateTests */,
@@ -400,6 +455,12 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B3914DFE781924EC4C230015 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (B3914DFE781924EC4C23000A, B3914DFE781924EC4C23000B, B3914DFE781924EC4C23000E, B3914DFE781924EC4C230010, );
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -423,6 +484,7 @@
 			target = DD61A9DA4DAB338756ED9149 /* NetRateUpdater */;
 			targetProxy = 7FEF2D50EBA1D76688EAA945 /* PBXContainerItemProxy */;
 		};
+		B3914DFE781924EC4C23001A = {isa = PBXTargetDependency; target = B3914DFE781924EC4C230017; targetProxy = B3914DFE781924EC4C230019; };
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -431,7 +493,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/NetRate.entitlements;
-				CURRENT_PROJECT_VERSION = 56;
+				CURRENT_PROJECT_VERSION = 80;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_TESTABILITY = YES;
@@ -464,7 +526,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/NetRate.entitlements;
 				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
-				CURRENT_PROJECT_VERSION = 56;
+				CURRENT_PROJECT_VERSION = 80;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_HARDENED_RUNTIME = YES;
 				GCC_OPTIMIZATION_LEVEL = s;
@@ -634,6 +696,36 @@
 			};
 			name = Release;
 		};
+		B3914DFE781924EC4C23001B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
+				CURRENT_PROJECT_VERSION = 78;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_FILE = PromptPalette/Info.plist;
+				OTHER_LDFLAGS = "-framework InputMethodKit";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.smartgrey.netrate.prompt-palette";
+				PRODUCT_NAME = NetRatePromptPalette;
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = PromptPalette/Session.h;
+			};
+			name = Debug;
+		};
+		B3914DFE781924EC4C23001C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
+				CURRENT_PROJECT_VERSION = 78;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_FILE = PromptPalette/Info.plist;
+				OTHER_LDFLAGS = "-framework InputMethodKit";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.smartgrey.netrate.prompt-palette";
+				PRODUCT_NAME = NetRatePromptPalette;
+				SKIP_INSTALL = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = PromptPalette/Session.h;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -688,6 +780,12 @@
 				AF84F4537DF7D741C371514F /* Debug */,
 				DBA197E9002806BA981F2DFD /* Release */,
 			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B3914DFE781924EC4C230018 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (B3914DFE781924EC4C23001B, B3914DFE781924EC4C23001C, );
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};

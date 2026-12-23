@@ -11,8 +11,7 @@ final class PromptV2Tests: XCTestCase {
         let old = PromptEntry(title: "通用", blocks: [.init(text: "引用正文")], tags: [tag.id])
         let combined = PromptEntry(title: "两段", blocks: [.init(text: "首段"), .init(source: old.id)])
         let fixture = PromptDocument(enabled: true, entries: [old, combined], groups: [group], tags: [tag],
-            draft: [.init(source: old.id, text: "本次改写{{字段}}"), .init(text: "停用段落", enabled: false)],
-            values: ["字段": "取值"])
+            draft: [.init(source: old.id, text: "本次改写{{字段}}"), .init(text: "停用段落", enabled: false)])
         var v1 = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(fixture)) as? [String: Any])
         for key in ["memory", "instructions", "draftID", "connections", "recovered"] { v1.removeValue(forKey: key) }
         v1["version"] = 1
@@ -34,7 +33,6 @@ final class PromptV2Tests: XCTestCase {
         XCTAssertEqual(document.entries, [old, combined])
         XCTAssertEqual(document.composition.raw, "本次改写{{字段}}")
         XCTAssertNil(document.draft.first?.source)
-        XCTAssertEqual(document.values, fixture.values)
         XCTAssertEqual(PromptComposition(document.recovered).raw, "停用段落")
         document.memory.append(.init(operation: "优化", instruction: "保留原文"))
         try store.save(document)
@@ -76,7 +74,7 @@ final class PromptV2Tests: XCTestCase {
         XCTAssertFalse(match.partial)
         XCTAssertEqual(match.ranges.map { (draft as NSString).substring(with: $0) }, [sample, sample])
         XCTAssertEqual(index.matches("请说明你的判断依据，逐个向他提问").first?.id, part.id)
-        XCTAssertTrue(index.matches("你帮我看一下 {{请说明你的判断依据}} /Users/请说明你的判断依据").isEmpty)
+        XCTAssertTrue(index.matches("你帮我看一下 /Users/请说明你的判断依据").isEmpty)
         let long = PromptEntry(title: "局部", blocks: [.init(text: "请说明你的判断依据并且逐个向我提问")])
         XCTAssertEqual(PromptMatcher(.init([long])).matches("请说明你的判断依据并且逐个向他提问").first?.partial, true)
     }
@@ -87,10 +85,9 @@ final class PromptV2Tests: XCTestCase {
         defer { owner.stop() }
         let sample = "🍏原话{{字段}}句末旧文"
         owner.type(sample, range: .init())
-        owner.document.values["字段"] = "实际值"
         let scope = try PromptScope(owner.document, selection: .init(), preset: .custom, instruction: "润色")
         let changed = try scope.applying(.init(text: "🍏新句{{字段}}句末"))
-        owner.change(.ai) { $0.draft = changed.blocks }
+        owner.change(.ai(UUID())) { $0.draft = changed.blocks }
         let doc = owner.document
         let shown = PromptDisplay(doc.composition, show: true)
         XCTAssertEqual(shown.removals.map(\.text), ["原话", "旧文"])
@@ -104,7 +101,7 @@ final class PromptV2Tests: XCTestCase {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         XCTAssertTrue(owner.copyDraft(to: board))
-        XCTAssertEqual(board.string(forType: .string), "🍏新句实际值句末")
+        XCTAssertEqual(board.string(forType: .string), "🍏新句{{字段}}句末")
         owner.select(.init(location: doc.composition.length, length: 0))
         owner.type("！", range: owner.selection)
         XCTAssertEqual(owner.document.draft[0].marks?.compactMap(\.removed), ["原话", "旧文"])
@@ -129,8 +126,7 @@ final class PromptV2Tests: XCTestCase {
         owner.insert(entry)
         owner.insert(entry)
         owner.type("首次", range: .init(location: 0, length: 2))
-        XCTAssertEqual(owner.document.composition.raw, "首次插入{{城市}}\n多次插入{{城市}}")
-        owner.document.values["城市"] = "上海"
+        XCTAssertEqual(owner.document.composition.raw, "首次\n多次插入{{城市}}")
         let draft = owner.document.draftID
         owner.usage.record(nil, connection: connection, draft: draft, turn: turn.id)
         owner.agent.question = .init(question: "测试", options: ["甲","乙"])
@@ -138,7 +134,7 @@ final class PromptV2Tests: XCTestCase {
         let saved = try owner.store.load()
         XCTAssertFalse(owner.agent.active)
         XCTAssertNotEqual(saved.draftID, draft)
-        XCTAssertTrue(saved.draft.isEmpty && saved.memory.isEmpty && saved.values.isEmpty)
+        XCTAssertTrue(saved.draft.isEmpty && saved.memory.isEmpty)
         XCTAssertTrue(owner.history.back.isEmpty && owner.history.forward.isEmpty)
         XCTAssertEqual(saved.entries, [entry])
         XCTAssertEqual(saved.connection, connection)
@@ -147,7 +143,7 @@ final class PromptV2Tests: XCTestCase {
         XCTAssertEqual(stats.totals(.today, draft: saved.draftID, connection: nil, model: nil).requests, 1)
     }
 
-    func testRulesHistoryAndStableLibraryPrefixOnlySendFieldsInScope() throws {
+    func testRulesHistoryAndStableLibraryPrefixOnlySendSelection() throws {
         let group = PromptGroup(name: "讨论")
         let tag = PromptTag(group: group.id, name: "追问")
         let item = PromptEntry(title: "示例", blocks: [.init(text: "不必照搬的材料")], tags: [tag.id])
@@ -155,7 +151,7 @@ final class PromptV2Tests: XCTestCase {
         let turn = PromptTurn(operation: "优化", instruction: "原始建议", answers: [.init(question: "问题一", text: "回答一")])
         let sample = "不相关的内容{{地点}}。修改{{主题}}"
         var doc = PromptDocument(entries: [item,nested], groups: [group], tags: [tag], draft: [.init(text: sample)],
-                                 values: ["地点": "不相关的值", "主题": "看花"], memory: [turn])
+                                 memory: [turn])
         doc.instructions.general = "通用规则"
         doc.instructions.custom = "自定义规则"
         let range = (sample as NSString).range(of: "修改{{主题}}")
@@ -164,8 +160,8 @@ final class PromptV2Tests: XCTestCase {
         }
         let first = try messages(.custom)
         let all = first.joined()
-        for included in ["通用规则", "自定义规则", "示例", "讨论/追问", "引用 " + item.id.uuidString,
-                         "原始建议", "问题一", "回答一", "看花", "修改{{主题}}"] {
+        for included in ["通用规则", "自定义规则", "示例", "讨论/追问", "【组合】\n不必照搬的材料",
+                         "原始建议", "问题一", "回答一", "修改{{主题}}"] {
             XCTAssertTrue(all.contains(included), included)
         }
         for excluded in ["不相关的内容", "不相关的值", "隐藏的材料"] { XCTAssertFalse(all.contains(excluded)) }
@@ -177,11 +173,11 @@ final class PromptV2Tests: XCTestCase {
         XCTAssertTrue(markdown.contains(doc.instructions.markdown))
         doc.memory = []
         doc.entries.reverse()
-        XCTAssertEqual(Array(try messages(.custom).prefix(2)), Array(first.prefix(2)))
+        XCTAssertEqual(Array(try messages(.custom).prefix(3)), Array(first.prefix(3)))
         let scope = try PromptScope(doc, selection: range, preset: .custom, instruction: "润色")
         XCTAssertEqual(try scope.applying(.init(text: "改动看花")).blocks.first?.text, "不相关的内容{{地点}}。改动看花")
         XCTAssertThrowsError(try scope.applying(.init(text: "/goal 修改{{主题}}")))
-        XCTAssertThrowsError(try PromptScope(doc, selection: .init(location: range.location + 3, length: 1), preset: .custom, instruction: "润色"))
+        XCTAssertNoThrow(try PromptScope(doc, selection: .init(location: range.location + 3, length: 1), preset: .custom, instruction: "润色"))
     }
 
     func testProviderConfigurationAndCapabilitySpecificRequests() throws {
@@ -208,6 +204,9 @@ final class PromptV2Tests: XCTestCase {
         }
         XCTAssertEqual(try payload(first, fast: false)["reasoning_effort"] as? String, "high")
         XCTAssertEqual(try payload(first, fast: true)["reasoning_effort"] as? String, "none")
+        XCTAssertEqual(try payload(first, fast: true)["tool_choice"] as? String, "required")
+        XCTAssertNil(try payload(first, fast: false)["tool_choice"])
+        XCTAssertNil(try payload(other, fast: true)["tool_choice"])
         XCTAssertNil(try payload(other, fast: false)["thinking"])
         XCTAssertNil(try payload(other, fast: false)["reasoning_effort"])
     }

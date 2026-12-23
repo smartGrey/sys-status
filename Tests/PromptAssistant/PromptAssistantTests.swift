@@ -3,34 +3,27 @@ import XCTest
 @testable import StatusBarCore
 
 final class PromptAssistantTests: XCTestCase {
-    func testRepeatedFieldsAcrossBlocksAndLiteralValue() {
+    func testBracesRemainLiteralAcrossBlocks() {
         let blocks = [PromptBlock(text: "🔖 {{模块}} / {{模块}}"),
                       PromptBlock(text: "{{模块}} {{形式=表格|表格|图}}"),
                       PromptBlock(text: "{{跳过}}", enabled: false)]
-        let fields = PromptField.unique(in: blocks)
-        XCTAssertEqual(fields.map(\.name), ["模块", "形式"])
-        XCTAssertEqual(fields.last?.options, ["表格", "图"])
-        XCTAssertEqual(PromptField.render(blocks, values: ["模块": "{{形式}}"]), "🔖 {{形式}} / {{形式}}\n{{形式}} 表格")
-        XCTAssertEqual(PromptField.render(blocks, values: ["模块": "预览", "形式": "图"]), "🔖 预览 / 预览\n预览 图")
-        XCTAssertTrue(blocks[0].text.contains("{{模块}}"))
+        let layout = PromptComposition(blocks)
+        XCTAssertTrue(layout.atoms.isEmpty)
+        XCTAssertEqual(layout.raw, "🔖 {{模块}} / {{模块}}\n{{模块}} {{形式=表格|表格|图}}")
     }
 
-    func testLiveReferencesVersusDraftSnapshots() {
+    func testDirectAndIndirectDraftReferencesFollowSourceChanges() {
         var library = PromptDocument()
         var fragment = PromptEntry(title: "问", blocks: [.init(text: "逐个问")])
         let first = PromptEntry(title: "讨论", blocks: [.init(source: fragment.id)])
         let second = PromptEntry(title: "调研", blocks: [.init(text: "调研"), .init(source: fragment.id)])
         [fragment, first, second].forEach { library.save($0) }
-        library.draft = library.resolved(first)
-        library.draft[0].text = "本次改过"
-        library.draft += library.resolved(second)
-        XCTAssertEqual(library.composition.raw, "本次改过\n调研\n逐个问")
-        XCTAssertTrue(library.draft.allSatisfy { $0.source == nil })
+        library.draft = [.init(text: "本次改过"), .init(source: second.id), .init(source: fragment.id)]
+        XCTAssertEqual(library.composition.raw, "本次改过\n调研\n逐个问\n逐个问")
         fragment.blocks[0].text = "一次只问一个问题"
         let date = Date.now.addingTimeInterval(60)
         library.save(fragment, now: date)
-        XCTAssertEqual(library.resolved(first).first?.text, fragment.blocks[0].text)
-        XCTAssertEqual(library.resolved(second).last?.text, fragment.blocks[0].text)
+        XCTAssertEqual(library.composition.raw, "本次改过\n调研\n一次只问一个问题\n一次只问一个问题")
         XCTAssertEqual(library.draft[0].text, "本次改过")
         XCTAssertEqual(library.effectiveUpdate(first), date)
         XCTAssertEqual(library.references(fragment.id).count, 2)
@@ -38,19 +31,20 @@ final class PromptAssistantTests: XCTestCase {
         XCTAssertEqual(library.entries.count, 2)
         XCTAssertNil(library.entries[0].blocks[0].source)
         XCTAssertEqual(library.entries[0].blocks[0].text, fragment.blocks[0].text)
-        XCTAssertNil(library.draft[0].source)
+        XCTAssertEqual(library.draft[1].source, second.id)
+        XCTAssertNil(library.draft[2].source)
+        XCTAssertEqual(library.draft[2].text, fragment.blocks[0].text)
         XCTAssertNoThrow(try library.validate())
     }
 
-    func testSavingDraftDoesNotSaveFieldValues() {
+    func testSavingDraftPreservesLink() {
         var doc = PromptDocument()
         let entry = PromptEntry(title: "片段", blocks: [.init(text: "{{项目}}")])
         doc.save(entry)
-        doc.draft = doc.resolved(entry)
-        doc.values["项目"] = "本次值"
-        let result = PromptEntry(blocks: [.init(text: doc.composition.raw)])
-        XCTAssertNil(result.blocks.first?.source)
-        XCTAssertEqual(doc.resolved(result).first?.text, "{{项目}}")
+        doc.draft = [.init(source: entry.id)]
+        let result = PromptEntry(blocks: doc.composition.extract(doc.composition.full))
+        XCTAssertEqual(result.blocks.first?.source, entry.id)
+        XCTAssertEqual(PromptComposition(result.blocks, library: PromptLibrary(doc.entries)).raw, "{{项目}}")
         XCTAssertEqual(doc.matches(search: "项目", filter: []).count, 1)
     }
 
@@ -104,11 +98,11 @@ final class PromptAssistantTests: XCTestCase {
         var doc = PromptDocument()
         doc.draft = [PromptBlock(text: "😀\n测试")]
         try store.save(doc)
-        doc.values = ["模块": "测试"]
+        doc.enabled = true
         try store.save(doc)
-        XCTAssertEqual(try store.load().values, doc.values)
+        XCTAssertTrue(try store.load().enabled)
         let backup = PromptStore(url: store.backup)
-        XCTAssertTrue(try backup.load().values.isEmpty)
+        XCTAssertFalse(try backup.load().enabled)
         try Data("invalid".utf8).write(to: store.url)
         XCTAssertThrowsError(try store.load())
         XCTAssertThrowsError(try store.save(doc))
@@ -124,15 +118,13 @@ final class PromptAssistantTests: XCTestCase {
         let owner = PromptController(url: url)
         owner.restore()
         owner.document.draft = [.init(text: "保留")]
-        owner.copy([.init(text: "写给{{对象}}")], values: ["对象":"助手"], id: UUID(), to: board)
-        XCTAssertEqual(board.string(forType: .string), "写给助手")
+        owner.copy("写给{{对象}}", id: UUID(), to: board)
+        XCTAssertEqual(board.string(forType: .string), "写给{{对象}}")
         XCTAssertEqual(owner.document.draft[0].text, "保留")
-        owner.document.values["对象"] = "项目"
         owner.stop()
         let reload = PromptController(url: url)
         reload.restore()
         XCTAssertEqual(owner.document.draft, reload.document.draft)
-        XCTAssertEqual(reload.document.values["对象"], "项目")
         reload.stop()
     }
 
@@ -168,6 +160,161 @@ final class PromptAssistantTests: XCTestCase {
         XCTAssertFalse(shell.previewing)
     }
 
+    @MainActor private func titlebarClick(_ panel: StatusPanelWindow, x: CGFloat? = nil, count: Int = 2) throws {
+        panel.contentView?.layoutSubtreeIfNeeded()
+        let point = NSPoint(x: x ?? panel.frame.width - 120, y: panel.frame.height - 20)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            panel.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: count, pressure: 1)))
+        }
+    }
+
+    @MainActor func testTitlebarFillPinsPromptAndKeepsItPinnedWhenRestored() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let anchor = CGRect(x: screen.visibleFrame.midX, y: screen.visibleFrame.maxY, width: 26, height: 20)
+        let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
+        let entry = StatusEntry()
+        let shell = StatusPanelShell(item: entry.item, content: owner.panelContent)
+        defer { shell.stop(); owner.stop(); entry.removeForExit() }
+        owner.restore()
+        owner.document.enabled = true
+        let item = PromptEntry(title: "保留", blocks: [.init(text: "正文")])
+        owner.document.save(item)
+        owner.document.draft = [.init(text: "保留这份草稿")]
+        owner.browser.query = "保留"
+        let savedSize = owner.document.size
+        shell.start()
+        shell.show(under: anchor, on: screen)
+        try await waitUntil { owner.textView?.window?.isVisible == true }
+        let editor = try XCTUnwrap(owner.textView)
+        let panel = try XCTUnwrap(editor.window as? StatusPanelWindow)
+        let chrome = try XCTUnwrap(panel.contentView as? PanelChrome)
+        let original = panel.frame
+        XCTAssertTrue(shell.previewing)
+        owner.browser.select(item.id, owner)
+        try await waitUntil { owner.browser.shown == item.id }
+
+        try titlebarClick(panel)
+        XCTAssertFalse(shell.previewing)
+        XCTAssertFalse(shell.opened)
+        XCTAssertTrue(shell.isPinned)
+        XCTAssertEqual(chrome.pin.state, .on)
+        XCTAssertEqual(panel.frame, screen.visibleFrame)
+        XCTAssertEqual(panel.frameBeforeFill, original)
+        XCTAssertNil(owner.browser.shown)
+        XCTAssertEqual(owner.browser.active, item.id)
+        XCTAssertEqual(owner.browser.query, "保留")
+        shell.trackAnchor { _ in anchor.offsetBy(dx: 60, dy: 0) }
+        shell.resetPosition(spaceChanged: true)
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(panel.frame, screen.visibleFrame)
+        XCTAssertEqual(owner.document.size, savedSize)
+
+        XCTAssertTrue(panel.makeFirstResponder(editor))
+        let selection = NSRange(location: 1, length: 2)
+        editor.setSelectedRange(selection)
+        try titlebarClick(panel)
+        XCTAssertEqual(panel.frame, original)
+        XCTAssertTrue(shell.isPinned)
+        XCTAssertEqual(chrome.pin.state, .on)
+        XCTAssertTrue(panel.firstResponder === editor)
+        XCTAssertEqual(editor.selectedRange(), selection)
+        XCTAssertEqual(owner.document.composition.raw, "保留这份草稿")
+
+        panel.togglePinned?()
+        XCTAssertFalse(shell.isPinned)
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertEqual(chrome.pin.state, .off)
+        shell.click(under: anchor, on: screen)
+        XCTAssertTrue(shell.opened)
+        XCTAssertFalse(shell.isPinned)
+        try titlebarClick(panel)
+        XCTAssertTrue(shell.isPinned)
+        XCTAssertEqual(panel.frame, screen.visibleFrame)
+        try titlebarClick(panel)
+        XCTAssertTrue(shell.isPinned)
+        panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.minX + 6, y: screen.visibleFrame.minY + 6))
+        let pinned = panel.frame
+        try titlebarClick(panel)
+        XCTAssertTrue(shell.isPinned)
+        shell.stop(rememberPins: true)
+        shell.start()
+        XCTAssertTrue(shell.isPinned)
+        XCTAssertEqual(panel.frame, screen.visibleFrame)
+        try titlebarClick(panel)
+        XCTAssertTrue(shell.isPinned)
+        XCTAssertEqual(panel.frame, pinned)
+        XCTAssertEqual(try owner.store.load().size, savedSize)
+    }
+
+    @MainActor func testTitlebarHitTestingAndManualResizeAfterFill() throws {
+        let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
+        owner.restore()
+        owner.document.enabled = true
+        defer { owner.panelContent.close(); owner.stop() }
+        let screen = try XCTUnwrap(NSScreen.main)
+        let area = screen.visibleFrame
+        let anchor = CGRect(x: area.midX, y: area.maxY, width: 26, height: 20)
+        let panel = try XCTUnwrap(owner.panelContent.show(anchor, screen, false))
+        let chrome = try XCTUnwrap(panel.contentView as? PanelChrome)
+        // NSWindow only dispatches mouse events while ordered on screen.
+        panel.alphaValue = 0
+        panel.ignoresMouseEvents = true
+        panel.orderFrontRegardless()
+        let original = panel.frame
+        try titlebarClick(panel, count: 1)
+        try titlebarClick(panel, x: 26)
+        XCTAssertEqual(panel.frame, original)
+        XCTAssertNil(panel.frameBeforeFill)
+        for x in [175, chrome.pin.frame.midX, chrome.pin.frame.minX - 16] {
+            XCTAssertFalse(chrome.hitTest(NSPoint(x: x, y: chrome.bounds.maxY - 20), primaryClick: true) is PanelDragView)
+        }
+        panel.protectsInteraction = { true }
+        try titlebarClick(panel)
+        XCTAssertEqual(panel.frame, original)
+        panel.protectsInteraction = { false }
+        try titlebarClick(panel)
+        XCTAssertEqual(panel.frame, area)
+        var pins = 0
+        panel.beginPinning = { pins += 1 }
+        owner.windowWillStartLiveResize(Notification(name: NSWindow.willStartLiveResizeNotification, object: panel))
+        XCTAssertNil(panel.frameBeforeFill)
+        XCTAssertEqual(pins, 1)
+        panel.setFrame(area.insetBy(dx: 30, dy: 28), display: false)
+        owner.windowDidEndLiveResize(Notification(name: NSWindow.didEndLiveResizeNotification, object: panel))
+        let resized = panel.frame
+        XCTAssertEqual(owner.document.size, resized.size)
+        try titlebarClick(panel)
+        try titlebarClick(panel)
+        XCTAssertEqual(panel.frame, resized)
+        owner.panelContent.close()
+        XCTAssertEqual(try owner.store.load().size, resized.size)
+    }
+
+    @MainActor func testFillingReusedPanelOnDifferentScreensDoesNotReuseRestoreFrame() throws {
+        let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
+        owner.document.enabled = true
+        defer { owner.stop() }
+        for screen in NSScreen.screens {
+            let area = screen.visibleFrame
+            let anchor = CGRect(x: area.maxX - 80, y: area.maxY, width: 26, height: 20)
+            let panel = try XCTUnwrap(owner.panelContent.show(anchor, screen, false))
+            let original = panel.frame
+            XCTAssertTrue(area.contains(original))
+            XCTAssertNil(panel.frameBeforeFill)
+            panel.toggleFill()
+            XCTAssertEqual(panel.frame, area)
+            owner.panelContent.follow(anchor.offsetBy(dx: -90, dy: 0), screen)
+            XCTAssertEqual(panel.frame, area)
+            panel.toggleFill()
+            XCTAssertEqual(panel.frame, original)
+            panel.toggleFill()
+            owner.panelContent.close()
+            XCTAssertNil(panel.frameBeforeFill)
+        }
+    }
+
     @MainActor func testModuleTogglePanelAndRestore() throws {
         let url = AppDataFile.prompts.url(in: try temporaryDirectory())
         let owner = PromptController(url: url)
@@ -184,8 +331,10 @@ final class PromptAssistantTests: XCTestCase {
         XCTAssertEqual(window.title, "提示词助手")
         XCTAssertTrue(screen.visibleFrame.contains(window.frame))
         owner.document.draft = [.init(text: "{{未填写}}")]
-        owner.copyDraft()
-        XCTAssertEqual(owner.missing, "未填写")
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        XCTAssertTrue(owner.copyDraft(to: board))
+        XCTAssertEqual(board.string(forType: .string), "{{未填写}}")
         owner.panelContent.close()
         XCTAssertTrue(try owner.store.load().enabled)
         owner.toggle()

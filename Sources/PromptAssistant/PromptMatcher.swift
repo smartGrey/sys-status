@@ -15,8 +15,7 @@ struct PromptMatcher: Sendable {
         var positions: [NSRange] = []
         init(_ text: String) {
             let source = text as NSString
-            var skips = PromptField.matches(text).map(\.0)
-            skips += PromptComposition.picturePattern.matches(in: text, range: .init(location: 0, length: source.length)).map(\.range)
+            var skips = PromptComposition.picturePattern.matches(in: text, range: .init(location: 0, length: source.length)).map(\.range)
             skips += Self.paths.matches(in: text, range: .init(location: 0, length: source.length)).map(\.range)
             let excluded = skips.sorted { $0.location < $1.location }
             var cursor = 0, skip = 0
@@ -51,6 +50,32 @@ struct PromptMatcher: Sendable {
             if $0.combined != $1.combined { return $0.combined }
             return $0.id.uuidString < $1.id.uuidString
         }
+    }
+
+    // Split before ranking hits so a longer library entry spanning a link
+    // cannot hide a shorter valid match in the surrounding ordinary text.
+    func matches(_ raw: String, excluding links: [NSRange]) -> [PromptMatch] {
+        guard !links.isEmpty else { return matches(raw) }
+        let text = raw as NSString
+        var start = 0, items = [PromptMatch](), positions = [UUID: Int]()
+        for gap in links + [NSRange(location: text.length, length: 0)] {
+            if Task.isCancelled { return [] }
+            if gap.location - start >= 6 {
+                let part = text.substring(with: NSRange(location: start, length: gap.location - start))
+                for var hit in matches(part) {
+                    hit.ranges = hit.ranges.map { $0.shifted(start) }
+                    if let i = positions[hit.id] {
+                        items[i].ranges += hit.ranges
+                        items[i].partial = items[i].partial || hit.partial
+                    } else {
+                        positions[hit.id] = items.count
+                        items.append(hit)
+                    }
+                }
+            }
+            start = NSMaxRange(gap)
+        }
+        return items
     }
 
     func matches(_ raw: String) -> [PromptMatch] {
