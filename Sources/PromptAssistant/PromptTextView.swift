@@ -87,13 +87,11 @@ final class PromptLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         references = display.referenceRuns
         matched = []
         if let match {
-            for range in match.ranges {
-                let hits = references.filter { NSIntersectionRange($0.ref.range, range).length > 0 }
-                if let exact = hits.first(where: { $0.ref.source == match.id }) {
-                    matched.insert(exact.range)
-                } else {
-                    for run in hits where run.ref.depth == 0 { matched.insert(run.range) }
-                }
+            let hits = references.filter { NSIntersectionRange($0.ref.range, match.range).length > 0 }
+            if let exact = hits.first(where: { $0.ref.source == match.source }) {
+                matched.insert(exact.range)
+            } else {
+                for run in hits where run.ref.depth == 0 { matched.insert(run.range) }
             }
         }
     }
@@ -150,7 +148,7 @@ final class PromptTextView: PromptSourceView, NSTextViewDelegate {
     private var lastJump = 0
     private var projection = PromptDisplay(PromptComposition([]), show: false)
     private var highlights: [PromptMatch] = []
-    private var emphasized: UUID?
+    private var emphasized: PromptMatch.ID?
     private var marks = true
     private var hasChanges = false
     private var tracking: NSTrackingArea?
@@ -201,7 +199,9 @@ final class PromptTextView: PromptSourceView, NSTextViewDelegate {
         }
         let next = PromptSnapshot(doc)
         let matches = edit == nil ? owner.matchesInDraft : []
-        let emphasis = edit == nil ? owner.hoveredMatch : nil
+        let emphasis: PromptMatch.ID?
+        if edit == nil, case .match(let id) = owner.activeTarget { emphasis = id }
+        else { emphasis = nil }
         let show = edit == nil && owner.showMarks
         let current = edit?.layout ?? owner.composition
         if snapshot != next || layout.references != current.references || layout.raw != current.raw || marks != show || rendered != string ||
@@ -259,15 +259,13 @@ final class PromptTextView: PromptSourceView, NSTextViewDelegate {
     }
 
     private func annotate(_ result: NSMutableAttributedString) {
-        for (index, hit) in highlights.enumerated() {
+        for hit in highlights {
             let active = emphasized == hit.id
-            let color = PromptInk.color(index)
-            for range in hit.ranges {
-                let r = range.clipped(to: layout.length)
-                guard r.length > 0, Range(r, in: layout.raw) != nil else { continue }
-                result.addAttributes([.underlineStyle: active ? NSUnderlineStyle.thick.rawValue : NSUnderlineStyle.single.rawValue,
-                                      .underlineColor: color.withAlphaComponent(active ? 0.94 : 0.62)], range: r)
-            }
+            let color = PromptInk.color(hit.sourceIndex)
+            let r = hit.range.clipped(to: layout.length)
+            guard r.length > 0, Range(r, in: layout.raw) != nil else { continue }
+            result.addAttributes([.underlineStyle: active ? NSUnderlineStyle.thick.rawValue : NSUnderlineStyle.single.rawValue,
+                                  .underlineColor: color.withAlphaComponent(active ? 0.94 : 0.62)], range: r)
         }
         hasChanges = !projection.removals.isEmpty
         if marks {
@@ -338,7 +336,7 @@ final class PromptTextView: PromptSourceView, NSTextViewDelegate {
         }
         let manager = layoutManager as? PromptLayoutManager
         manager?.composing = hasMarkedText()
-        if edit == nil, let id = owner?.hoveredReference ?? owner?.locatedReference {
+        if edit == nil, case .reference(let id) = owner?.activeTarget {
             manager?.hover = manager?.references.first { $0.ref.id == id }?.range
         } else { manager?.hover = activeRange }
         if edit == nil, let find = owner?.find, find.count > 0, !hasMarkedText() {
@@ -671,11 +669,31 @@ final class PromptTextView: PromptSourceView, NSTextViewDelegate {
         return visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
     }
 
-    func revealReference(_ id: [UUID]) -> Bool {
-        guard edit == nil, !hasMarkedText(),
-              let run = (layoutManager as? PromptLayoutManager)?.references.first(where: { $0.ref.id == id }) else { return false }
-        scrollRangeToVisible(NSRange(location: run.range.location, length: 1))
+    func reveal(_ target: PromptDraftRow.ID) -> Bool {
+        guard edit == nil, !hasMarkedText(), let owner,
+              owner.draftRows.contains(where: { $0.id == target }) else { return false }
+        let range: NSRange
+        switch target {
+        case .reference(let id):
+            guard let run = (layoutManager as? PromptLayoutManager)?.references.first(where: { $0.ref.id == id })
+            else { return false }
+            range = run.range
+        case .match(let id):
+            guard highlights.contains(where: { $0.id == id }) else { return false }
+            range = projection.displayRange(id.range)
+        }
+        guard range.length > 0, NSMaxRange(range) <= string.utf16.count else { return false }
+        scrollRangeToVisible(NSRange(location: range.location, length: 1))
         return true
+    }
+
+    func draftTarget(at index: Int) -> PromptDraftRow.ID? {
+        guard edit == nil, !hasMarkedText(), index >= 0, index < string.utf16.count else { return nil }
+        if let (ref, _) = reference(at: index) { return .reference(ref.id) }
+        let raw = projection.rawRange(NSRange(location: index, length: 1))
+        guard raw.length > 0, let hit = highlights.first(where: { NSLocationInRange(raw.location, $0.range) })
+        else { return nil }
+        return .match(hit.id)
     }
 
     private func reference(at index: Int) -> (PromptOccurrence, NSRange)? {
@@ -735,13 +753,12 @@ final class PromptTextView: PromptSourceView, NSTextViewDelegate {
         super.mouseMoved(with: event)
         let p = convert(event.locationInWindow, from: nil)
         let index = character(at: p)
-        let offset = index ?? characterIndexForInsertion(at: p)
-        let occurrence = index.flatMap { reference(at: $0) }
-        emphasize(occurrence)
-        if edit == nil, owner?.hoveredReference != occurrence?.0.id { owner?.hoveredReference = occurrence?.0.id }
-        let source = projection.rawRange(.init(location: offset, length: 0)).location
-        let hit = highlights.first { match in match.ranges.contains { NSLocationInRange(source, $0) } }
-        if edit == nil, owner?.hoveredMatch != hit?.id { owner?.hoveredMatch = hit?.id }
+        if edit == nil {
+            let target = index.flatMap { draftTarget(at: $0) }
+            if owner?.hoveredTarget != target { owner?.hoveredTarget = target }
+        } else {
+            emphasize(index.flatMap { reference(at: $0) })
+        }
         let atom = projection.atoms.first { $0.display == index }
         guard hoverIndex != atom?.display else { return }
         hover?.close()
@@ -755,7 +772,7 @@ final class PromptTextView: PromptSourceView, NSTextViewDelegate {
     }
     override func mouseExited(with event: NSEvent) {
         emphasize(nil)
-        if edit == nil { owner?.hoveredMatch = nil; owner?.hoveredReference = nil }
+        if edit == nil { owner?.hoveredTarget = nil }
         hoverIndex = nil
         hover?.close()
         super.mouseExited(with: event)

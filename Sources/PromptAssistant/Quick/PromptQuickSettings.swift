@@ -97,26 +97,24 @@ struct PromptQuickSettings: View {
                     problem(conflict) { quick.restore() }
                 }
             }
-            section("自动插入") {
+            section("自动粘贴") {
+                let status = quick.settingsStatus(for: shortcut)
                 HStack(spacing: 14) {
                     symbol("accessibility")
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 7) {
-                            Text("辅助功能权限").fontWeight(.medium)
-                            Text(quick.trusted ? "已授权" : "未授权").font(.caption)
-                                .foregroundStyle(quick.trusted ? Color.green : .secondary)
+                            Circle()
+                                .fill(status == .ready ? Color.green : status == .restricted ? .orange : .secondary)
+                                .frame(width: 7, height: 7).accessibilityHidden(true)
+                            Text(status.title).fontWeight(.medium)
                         }
-                        Text(quick.trusted ? "用于核对输入位置，无法插入时自动复制。" : "允许「状态栏扩展」核对输入位置。未授权时仅复制。")
+                        Text(status.detail)
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
-                    if !quick.trusted {
-                        Button("前往授权") { quick.authorize() }
+                    if quick.access != .ready {
+                        Button(quick.access == .restricted ? "检查权限" : "前往授权") { quick.authorize() }
                     }
-                }
-                if let issue = quick.componentIssue {
-                    Divider()
-                    problem(issue) { quick.retry() }
                 }
             }
             Spacer(minLength: 0)

@@ -194,7 +194,7 @@ final class PromptLibraryEditTests: XCTestCase {
         owner.insert(item)
         let raw = owner.document.composition.raw
         XCTAssertEqual(raw, item.blocks[0].text)
-        XCTAssertEqual(PromptMatcher(owner.library).matches(raw).first?.id, item.id)
+        XCTAssertEqual(PromptMatcher(owner.library).matches(raw).first?.source, item.id)
         let scope = try PromptScope(owner.document, selection: .init(), preset: .optimize, instruction: "")
         let input = try PromptSession(scope).context.input
         XCTAssertTrue(input.catalog.isEmpty)

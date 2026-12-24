@@ -413,7 +413,7 @@ final class PromptCompositionTests: XCTestCase {
             .init(range: NSRange(location: added.location, length: 0), removed: "旧词"),
             .init(range: added), .init(range: last)
         ])]
-        let match = PromptMatch(id: UUID(), name: "匹配", ranges: [added], partial: false)
+        let match = PromptMatch(source: UUID(), name: "匹配", range: added, partial: false, sourceIndex: 0)
         owner.matchesInDraft = [match]
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 440, height: 200))
         let view = PromptTextView(frame: scroll.bounds)
@@ -437,7 +437,9 @@ final class PromptCompositionTests: XCTestCase {
         XCTAssertEqual(tint.minX, bounds.minX + view.textContainerOrigin.x, accuracy: 0.5)
         XCTAssertEqual(tint.width, bounds.width, accuracy: 0.5)
         XCTAssertLessThan(tint.height, bounds.height)
-        owner.hoveredMatch = match.id
+        XCTAssertNil(view.draftTarget(at: added.location))
+        XCTAssertEqual(view.draftTarget(at: added.location + 2), .match(match.id))
+        owner.hoveredTarget = .match(match.id)
         view.sync()
         XCTAssertEqual(storage.attribute(.underlineStyle, at: added.location + 2, effectiveRange: nil) as? Int, NSUnderlineStyle.thick.rawValue)
         XCTAssertEqual(view.changeRects().inline, highlights)

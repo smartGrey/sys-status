@@ -28,9 +28,11 @@ final class PromptQuickTests: XCTestCase {
             if reject { key.conflict = "已占用" }
             keys.append(key)
             return key
-        }, permission: { false }, stopPalette: { _ in })
+        }, permission: { .unauthorized })
         owner.restore()
         defer { owner.stop() }
+        XCTAssertEqual(owner.quick.settingsStatus(for: nil), .unconfigured)
+        XCTAssertEqual(owner.quick.settingsStatus(for: shortcut).title, "保存快捷键后启用")
         XCTAssertNil(owner.document.quickShortcut)
         let data = try JSONEncoder().encode(owner.document)
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("quickShortcut"))
@@ -40,6 +42,8 @@ final class PromptQuickTests: XCTestCase {
         let first = try XCTUnwrap(owner.quick.prepare(shortcut))
         owner.document.quickShortcut = shortcut
         owner.quick.adopt(first)
+        XCTAssertEqual(owner.quick.access, .unauthorized)
+        XCTAssertEqual(owner.quick.settingsStatus(for: nil).title, "保存后停用")
         first.discard()
         XCTAssertEqual(keys.first?.binding, shortcut)
         XCTAssertNil(try owner.quick.prepare(shortcut))
@@ -60,273 +64,215 @@ final class PromptQuickTests: XCTestCase {
         let clear = try owner.quick.prepare(nil)
         owner.document.quickShortcut = nil
         owner.quick.adopt(clear)
+        XCTAssertEqual(owner.quick.settingsStatus(for: nil), .unconfigured)
         XCTAssertNil(keys.last?.binding)
     }
 
-    func testPermissionAndShortcutControlThePaletteIndependently() async throws {
+    func testPermissionChangesNeverDisableTheCopyShortcut() throws {
         let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
-        var allowed = true
-        var starts = 0
-        var stops: [Bool] = []
-        let quick = PromptQuickController(owner: owner, makeKey: { Key() }, permission: { allowed },
-            paletteEnabled: { false }, startPalette: { mode in
-                XCTAssertEqual(mode, .request)
-                starts += 1
-                if starts == 1 { throw PromptPaletteService.Issue.notEnabled }
-                return getpid()
-            }, stopPalette: { stops.append($0) })
-        owner.quick = quick
-        owner.restore()
-        defer { owner.stop() }
-        owner.document.enabled = true
-        quick.refreshTrust()
-        XCTAssertTrue(quick.trusted)
-        XCTAssertEqual(starts, 0)
-        let key = try quick.prepare(shortcut)
-        owner.document.quickShortcut = shortcut
-        quick.adopt(key)
-        try await waitUntil { quick.componentIssue != nil }
-        XCTAssertEqual(starts, 1)
-        XCTAssertEqual(quick.componentIssue, PromptPaletteService.Issue.notEnabled.message)
-        quick.retry()
-        try await waitUntil { starts == 2 }
-        XCTAssertNil(quick.componentIssue)
-        allowed = false
-        quick.refreshTrust()
-        XCTAssertFalse(quick.trusted)
-        XCTAssertEqual(stops.last, false)
-        allowed = true
-        quick.refreshTrust()
-        try await waitUntil { starts == 3 }
-        let cleared = try quick.prepare(nil)
-        owner.document.quickShortcut = nil
-        quick.adopt(cleared)
-        XCTAssertEqual(stops.last, true)
-        XCTAssertTrue(quick.trusted)
-    }
-
-    @MainActor private final class DelayedPalette {
-        var enabled = false
-    }
-
-    func testDelayedSystemApprovalResumesWithoutAnotherEnableRequest() async throws {
-        let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
-        let palette = DelayedPalette()
-        var starts: [PromptPaletteService.Startup] = []
-        var stops: [Bool] = []
-        let quick = PromptQuickController(owner: owner, makeKey: { Key() }, permission: { true },
-            paletteEnabled: { palette.enabled }, startPalette: { mode in
-                starts.append(mode)
-                if !palette.enabled { throw PromptPaletteService.Issue.notEnabled }
-                return getpid()
-            }, stopPalette: { stops.append($0) })
-        owner.quick = quick
-        owner.document = PromptDocument(enabled: true)
-        owner.document.quickShortcut = shortcut
-        quick.restore()
-        defer { quick.stop() }
-        try await waitUntil { quick.componentIssue != nil }
-        quick.refreshTrust()
-        XCTAssertEqual(starts, [.request])
-        XCTAssertTrue(stops.isEmpty)
-        palette.enabled = true
-        // No settings window, activation event or manual retry after the grant.
-        try await waitUntil(timeout: .seconds(4)) { starts.count == 2 }
-        quick.refreshTrust()
-        XCTAssertEqual(starts, [.request, .resume])
-        XCTAssertNil(quick.componentIssue)
-        XCTAssertTrue(stops.isEmpty)
-    }
-
-    func testDelayedApprovalHonorsTrustAndShortcutRemoval() async throws {
-        let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
-        var trusted = true
-        let palette = DelayedPalette()
-        var starts: [PromptPaletteService.Startup] = []
-        var stops: [Bool] = []
-        let quick = PromptQuickController(owner: owner, makeKey: { Key() }, permission: { trusted },
-            paletteEnabled: { palette.enabled }, startPalette: { mode in
-                starts.append(mode)
-                throw PromptPaletteService.Issue.notEnabled
-            }, stopPalette: { stops.append($0) })
-        owner.quick = quick
-        owner.document = PromptDocument(enabled: true)
-        owner.document.quickShortcut = shortcut
-        quick.restore()
-        defer { quick.stop() }
-        try await waitUntil { quick.componentIssue != nil }
-        trusted = false
-        palette.enabled = true
-        quick.refreshTrust()
-        XCTAssertEqual(stops, [false])
-        palette.enabled = false
-        trusted = true
-        quick.refreshTrust()
-        try await waitUntil { quick.componentIssue != nil }
-        let cleared = try quick.prepare(nil)
-        owner.document.quickShortcut = nil
-        quick.adopt(cleared)
-        palette.enabled = true
-        quick.refreshTrust()
-        try await Task.sleep(for: .milliseconds(1100))
-        XCTAssertEqual(starts, [.request, .request])
-        XCTAssertEqual(stops, [false, true])
-        XCTAssertNil(quick.componentIssue)
-    }
-
-    func testExitOfObservedProcessTriggersRecoveryWithoutAHotKey() async throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
-        process.arguments = ["10"]
-        try process.run()
-        defer { if process.isRunning { process.terminate() } }
-        let pid = process.processIdentifier
-        let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
-        var starts: [PromptPaletteService.Startup] = []
-        let quick = PromptQuickController(owner: owner, makeKey: { Key() }, permission: { true },
-            startPalette: { mode in
-                starts.append(mode)
-                return mode == .request ? pid : getpid()
-            }, stopPalette: { _ in })
+        let key = Key()
+        var access = PromptPasteStatus.unauthorized
+        let quick = PromptQuickController(owner: owner, makeKey: { key }, permission: { access })
         owner.quick = quick
         owner.document = PromptDocument(enabled: true, quickShortcut: shortcut)
         quick.restore()
         defer { quick.stop() }
-        try await waitUntil { quick.paletteFailureHandler != nil }
-        process.terminate()
-        try await waitUntil { starts.count == 2 && quick.paletteFailureHandler != nil }
-        XCTAssertEqual(starts, [.request, .recover(pid)])
-        XCTAssertNil(quick.componentIssue)
+        for state in [PromptPasteStatus.unauthorized, .restricted, .ready, .unauthorized] {
+            access = state
+            quick.refreshTrust()
+            XCTAssertEqual(quick.settingsStatus(for: shortcut), state)
+            XCTAssertEqual(key.binding, shortcut)
+            XCTAssertEqual(state.panelHelp == nil, state == .ready)
+        }
     }
 
-    func testPaletteRecoveryIgnoresStaleFailuresAndLimitsRepeatedExits() async throws {
-        let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
-        var starts: [PromptPaletteService.Startup] = []
-        let quick = PromptQuickController(owner: owner, makeKey: { Key() }, permission: { true },
-            startPalette: { mode in starts.append(mode); return getpid() }, stopPalette: { _ in })
-        owner.quick = quick
-        owner.document = PromptDocument(enabled: true, quickShortcut: shortcut)
-        quick.restore()
-        defer { quick.stop() }
-        try await waitUntil { quick.paletteFailureHandler != nil }
-        let stale = try XCTUnwrap(quick.paletteFailureHandler)
-        stale()
-        stale()
-        try await waitUntil { quick.paletteFailureHandler != nil }
-        stale()
-        XCTAssertEqual(starts, [.request, .recover(getpid())])
-        quick.paletteFailureHandler?()
-        try await waitUntil { quick.paletteFailureHandler != nil }
-        quick.paletteFailureHandler?()
-        XCTAssertEqual(starts, [.request, .recover(getpid()), .recover(getpid())])
-        XCTAssertNil(quick.paletteFailureHandler)
-        XCTAssertNotNil(quick.componentIssue)
-        quick.retry()
-        try await waitUntil { quick.paletteFailureHandler != nil }
-        XCTAssertEqual(starts.last, .request)
-        XCTAssertNil(quick.componentIssue)
+    func testSelectionAndReadOnlyTerminalPolicy() {
+        typealias Selection = PromptInputFocus.Selection
+        let caret = Selection.range(NSRange(location: 5, length: 0))
+        XCTAssertTrue(caret.matches(caret))
+        XCTAssertFalse(caret.matches(.range(NSRange(location: 6, length: 0))))
+        XCTAssertFalse(caret.matches(.range(NSRange(location: 5, length: 2))))
+        XCTAssertFalse(caret.matches(.unsupported))
+        XCTAssertFalse(caret.matches(nil))
+        XCTAssertTrue(Selection.unsupported.matches(.unsupported))
+        XCTAssertTrue(PromptInputFocus.accepts(role: kAXTextFieldRole, editable: true,
+                                               terminal: false, selection: .unsupported))
+        XCTAssertTrue(PromptInputFocus.accepts(role: kAXTextAreaRole, editable: false,
+                                               terminal: true, selection: caret))
+        XCTAssertFalse(PromptInputFocus.accepts(role: kAXTextAreaRole, editable: false,
+                                                terminal: true, selection: .unsupported))
+        XCTAssertFalse(PromptInputFocus.accepts(role: kAXTextAreaRole, editable: false,
+                                                terminal: false, selection: caret))
+        XCTAssertFalse(PromptInputFocus.accepts(role: kAXStaticTextRole, editable: true,
+                                                terminal: true, selection: caret))
     }
 
-    func testRecoveryCannotRestartAfterRevocationOrShutdown() async throws {
-        let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
-        var starts: [PromptPaletteService.Startup] = []
-        var stops: [Bool] = []
-        var trusted = true
-        let quick = PromptQuickController(owner: owner, makeKey: { Key() }, permission: { trusted },
-            startPalette: { mode in
-                starts.append(mode)
-                if case .recover = mode { try? await Task.sleep(for: .seconds(5)) }
-                return getpid()
-            }, stopPalette: { stops.append($0) })
-        owner.quick = quick
-        owner.document = PromptDocument(enabled: true, quickShortcut: shortcut)
-        quick.restore()
-        try await waitUntil { quick.paletteFailureHandler != nil }
-        trusted = false
-        quick.paletteFailureHandler?()
-        XCTAssertNil(quick.paletteFailureHandler)
-        XCTAssertFalse(quick.trusted)
-        trusted = true
-        quick.refreshTrust()
-        try await waitUntil { quick.paletteFailureHandler != nil }
-        let failed = try XCTUnwrap(quick.paletteFailureHandler)
-        failed()
-        try await waitUntil { starts.last == .recover(getpid()) }
-        quick.stop()
-        failed()
-        await Task.yield()
-        XCTAssertNil(quick.paletteFailureHandler)
-        XCTAssertEqual(stops, [false, false])
-        XCTAssertEqual(starts, [.request, .request, .recover(getpid())])
+    func testPanelLosingAXFocusIsNotEvidenceOfMovement() {
+        typealias Focus = PromptInputFocus
+        let caret = Focus.Selection.range(NSRange(location: 7, length: 0))
+        let other = Focus.Selection.range(NSRange(location: 7, length: 2))
+        func check(_ window: Bool?, _ field: Bool?, _ selection: Focus.Selection?) -> Focus.Check {
+            Focus.compare(sameWindow: window, sameField: field, start: caret, current: selection)
+        }
+        // Cursor can send AXFocusedUIElementChanged while the panel is key,
+        // then return no focused element until the panel is dismissed.
+        for gap in [check(true, nil, nil), check(nil, nil, nil), check(nil, true, caret),
+                    check(true, true, nil), check(true, true, .unsupported)] {
+            XCTAssertEqual(gap, .unavailable)
+            XCTAssertFalse(gap.shouldNotify)
+        }
+        XCTAssertEqual(check(true, true, caret), .current)
+        XCTAssertFalse(Focus.Check.current.shouldNotify)
+        for change in [check(false, nil, nil), check(nil, false, nil), check(true, true, other),
+                       check(nil, true, other)] {
+            XCTAssertEqual(change, .moved)
+            XCTAssertTrue(change.shouldNotify)
+        }
+        XCTAssertTrue(Focus.Check.protected.shouldNotify)
+        XCTAssertTrue(Focus.Check.unauthorized.shouldNotify)
+        XCTAssertEqual(Focus.compare(sameWindow: true, sameField: true, start: .unsupported,
+                                     current: .unsupported), .current)
+        XCTAssertEqual(Focus.compare(sameWindow: true, sameField: true, start: .unsupported,
+                                     current: nil), .unavailable)
     }
 
-    func testChangedFocusRefusalAndUncertainDeliveryNeverRepeatInsertion() async {
-        var writes = 0
+    func testOnlyIncompleteFocusCanBeRecheckedAfterDismissal() async {
+        typealias Check = PromptInputFocus.Check
+        for outcome in [Check.current, .moved, .protected, .unauthorized] {
+            var reads = 0
+            let immediate = await PromptInputFocus.afterDismissal {
+                reads += 1
+                return outcome
+            }
+            XCTAssertEqual(immediate, outcome)
+            XCTAssertEqual(reads, 1)
+            reads = 0
+            let recovered = await PromptInputFocus.afterDismissal {
+                reads += 1
+                return reads == 1 ? .unavailable : outcome
+            }
+            XCTAssertEqual(recovered, outcome)
+            XCTAssertEqual(reads, 2)
+        }
         var reads = 0
-        let moved = await PromptQuickRun.insert(sameTarget: { false }, send: {
-            writes += 1
-            return .submitted
-        }, verify: { XCTFail("No write to verify"); return false })
-        XCTAssertFalse(moved)
-        XCTAssertEqual(writes, 0)
-        let rejected = await PromptQuickRun.insert(sameTarget: { true }, send: {
-            writes += 1
-            return .refused
-        }, verify: { XCTFail("Rejected before delivery"); return false })
-        XCTAssertFalse(rejected)
-        XCTAssertEqual(writes, 1)
-        let uncertain = await PromptQuickRun.insert(sameTarget: { true }, send: {
-            writes += 1
-            return .unknown
-        }, verify: { reads += 1; return false })
-        XCTAssertFalse(uncertain)
-        XCTAssertEqual(writes, 2)
-        XCTAssertEqual(reads, 5)
-        reads = 0
-        let verified = await PromptQuickRun.insert(sameTarget: { true }, send: {
-            writes += 1
-            return .submitted
-        }, verify: { reads += 1; return reads == 2 })
-        XCTAssertTrue(verified)
-        XCTAssertEqual(writes, 3)
-        XCTAssertEqual(reads, 2)
-        let lost = await PromptQuickRun.insert(sameTarget: { true }, send: {
-            writes += 1
-            return .submitted
-        }, verify: { reads += 1; return nil })
-        XCTAssertFalse(lost)
-        XCTAssertEqual(writes, 4)
-        XCTAssertEqual(reads, 3)
+        let missing = await PromptInputFocus.afterDismissal {
+            reads += 1
+            return .unavailable
+        }
+        XCTAssertEqual(missing, .unavailable)
+        XCTAssertLessThanOrEqual(reads, 3)
     }
 
-    func testClipboardGuardAndExplicitConfirmation() {
+    func testTakeOverwritesPreviousCopyButNeverPastesANewerClipboard() throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        let initial = board.changeCount
         board.clearContents()
-        board.setString("新内容", forType: .string)
-        let text = "## 小结\n含表情 👩🏽‍💻"
-        XCTAssertEqual(PromptQuickRun.copy(text, to: board, ifUnchangedSince: initial), .changed)
-        XCTAssertEqual(board.string(forType: .string), "新内容")
-        XCTAssertEqual(PromptQuickRun.copy(text, to: board, ifUnchangedSince: board.changeCount), .copied)
+        board.setString("面板打开后复制的内容", forType: .string)
+        let text = "引用 A🙂\n\n引用 B"
+        guard case .written(let generation) = PromptQuickRun.copy(text, to: board, countAtChoice: board.changeCount) else {
+            return XCTFail("Expected a new clipboard generation")
+        }
+        var posts = 0
+        XCTAssertEqual(PromptQuickRun.paste(from: board, generation: generation, permitted: false) {
+            XCTFail("Input position changed"); return true
+        }, .copyOnly)
+        XCTAssertEqual(PromptQuickRun.paste(from: board, generation: generation, permitted: true) {
+            posts += 1; return true
+        }, .sent)
+        XCTAssertEqual(posts, 1)
         XCTAssertEqual(board.string(forType: .string), text)
-        XCTAssertFalse(PromptQuickRun.supportsInsertion("com.apple.Terminal"))
-        XCTAssertFalse(PromptQuickRun.supportsInsertion(""))
+        board.clearContents()
+        board.setString("其他应用刚刚复制", forType: .string)
+        XCTAssertEqual(PromptQuickRun.paste(from: board, generation: generation, permitted: true) {
+            XCTFail("Should never paste another application's data"); return true
+        }, .changed)
+        XCTAssertEqual(PromptQuickRun.copy(text, to: board, countAtChoice: generation), .changed)
+        XCTAssertEqual(board.string(forType: .string), "其他应用刚刚复制")
     }
 
-    func testPanelSearchConfirmationAndCancel() throws {
+    func testLegacyCleanupRechecksIdentityAndRetriesWithNoPersistedFlag() async throws {
+        let directory = try temporaryDirectory().resolvingSymlinksInPath()
+        let file = directory.appendingPathComponent("NetRatePromptPalette.app")
+        let keep = directory.appendingPathComponent("Keep.app")
+        let fm = FileManager.default
+        try fm.createDirectory(at: keep, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: file, withDestinationURL: keep)
+        do {
+            try await LegacyPromptPalette.retire(in: directory, verify: { _ in Data([1]) },
+                                              deactivate: { _ in XCTFail("Symlink"); return false })
+            XCTFail("Symlink must be left untouched")
+        } catch {}
+        XCTAssertTrue(fm.fileExists(atPath: file.path))
+        try fm.removeItem(at: file)
+        try fm.createDirectory(at: file, withIntermediateDirectories: false)
+        do {
+            try await LegacyPromptPalette.retire(in: directory, verify: { _ in nil },
+                                              deactivate: { _ in XCTFail("Untrusted"); return false })
+            XCTFail("Unverified package must survive")
+        } catch {}
+        let marker = file.appendingPathComponent("identity")
+        try Data([1]).write(to: marker)
+        let verify: @Sendable (URL) -> Data? = { try? Data(contentsOf: $0.appendingPathComponent("identity")) }
+        do {
+            try await LegacyPromptPalette.retire(in: directory, verify: verify, deactivate: { _ in false })
+            XCTFail("Failed deactivation must preserve the package")
+        } catch {}
+        do {
+            try await LegacyPromptPalette.retire(in: directory, verify: verify, deactivate: { _ in
+                try? Data([2]).write(to: marker)
+                return true
+            })
+            XCTFail("Replacement package must survive")
+        } catch {}
+        XCTAssertTrue(fm.fileExists(atPath: file.path))
+        try await LegacyPromptPalette.retire(in: directory, verify: verify, deactivate: { _ in true })
+        try await LegacyPromptPalette.retire(in: directory, verify: verify, deactivate: { _ in XCTFail("Gone"); return false })
+        XCTAssertFalse(fm.fileExists(atPath: file.path))
+        XCTAssertTrue(fm.fileExists(atPath: keep.path))
+    }
+
+    func testShiftReturnCopiesOnlyAndReturnTabAndClickUseTheDefaultAction() throws {
+        let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
+        owner.document.entries = [PromptEntry(title: "常用语", blocks: [.init(text: "收到，谢谢")])]
+        let panel = PromptQuickPanel(search: PromptReferenceSearch(owner: owner))
+        let query = try XCTUnwrap(panel.contentView?.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTextView }.first)
+        var actions: [Bool] = []
+        panel.finish = { id, copyOnly in if id != nil { actions.append(copyOnly) } }
+        func key(_ code: UInt16, shift: Bool, repeated: Bool = false) throws {
+            let text = code == 48 ? "\t" : "\r"
+            query.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                modifierFlags: shift ? [.shift] : [], timestamp: 0, windowNumber: panel.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: repeated, keyCode: code)))
+        }
+        try key(36, shift: true)
+        try key(76, shift: true)
+        try key(36, shift: false)
+        try key(48, shift: false)
+        panel.choose()
+        try key(36, shift: true, repeated: true)
+        try key(36, shift: false, repeated: true)
+        XCTAssertEqual(actions, [true, true, false, false, false])
+        query.setMarkedText("中文", selectedRange: NSRange(location: 2, length: 0),
+                            replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertTrue(query.hasMarkedText())
+        panel.choose(copyOnly: true)
+        panel.choose()
+        XCTAssertEqual(actions.count, 5)
+    }
+
+    func testPanelSearchCopyOnlyFeedbackAndCancel() async throws {
         guard let screen = NSScreen.main else { throw XCTSkip("Requires a macOS display") }
         let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
         owner.restore()
         defer { owner.stop() }
         let child = PromptEntry(title: "片段", blocks: [.init(text: "方案🙂")])
-        let parent = PromptEntry(title: "周报", blocks: [.init(text: "# 总结\n"), .init(source: child.id, inline: true)])
+        let parent = PromptEntry(title: "周报", blocks: [.init(text: "# 总结\n\n"), .init(source: child.id, inline: true)])
         owner.document.entries = [parent, child]
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        let run = PromptQuickRun(owner: owner, screen: screen, shortcut: "⌃⌥P", board: board)
+        let run = PromptQuickRun(owner: owner, screen: screen, board: board)
         defer { run.cancel() }
-        run.show(canInsert: false)
+        run.show(access: .unauthorized)
         let panel = try XCTUnwrap(run.panel)
         XCTAssertEqual(panel.frame.size, NSSize(width: 470, height: 322))
         XCTAssertEqual(panel.level.rawValue, NSWindow.Level.screenSaver.rawValue - 1)
@@ -334,6 +280,25 @@ final class PromptQuickTests: XCTestCase {
         XCTAssertFalse(panel.isOpaque)
         XCTAssertEqual(panel.backgroundColor, .clear)
         XCTAssertEqual(panel.frame.midX, screen.visibleFrame.midX, accuracy: 1)
+        XCTAssertTrue(panel.allowsToolTipsWhenApplicationIsInactive)
+        let footer = try XCTUnwrap(panel.contentView).subviews
+        let labels = footer.compactMap { $0 as? NSTextField }
+        let hint = try XCTUnwrap(labels.first { $0.stringValue == "未获得授权" })
+        let tips = try XCTUnwrap(labels.first { $0.stringValue.contains("↩  复制") })
+        let icon = try XCTUnwrap(footer.compactMap { $0 as? NSImageView }.first { $0.toolTip != nil })
+        XCTAssertEqual(icon.toolTip, hint.toolTip)
+        XCTAssertTrue(hint.toolTip?.contains("辅助功能") == true)
+        XCTAssertTrue(hint.toolTip?.contains("提示词助手 → 设置 → 快捷面板") == true)
+        XCTAssertLessThanOrEqual(hint.intrinsicContentSize.width, hint.frame.width)
+        XCTAssertLessThanOrEqual(hint.frame.maxX, tips.frame.minX)
+        panel.updateStatus(.ready)
+        XCTAssertTrue(tips.stringValue.contains("↩  粘贴"))
+        XCTAssertTrue(icon.isHidden)
+        XCTAssertEqual(hint.stringValue, "⇧↩  只复制")
+        XCTAssertNil(hint.toolTip)
+        run.updateAccess(.ready)
+        XCTAssertEqual(hint.stringValue, "未检测到输入框")
+        XCTAssertTrue(tips.stringValue.contains("↩  复制"))
         let query = try XCTUnwrap(panel.firstResponder as? NSTextView)
         func key(_ code: UInt16, _ characters: String) throws {
             query.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
@@ -351,18 +316,25 @@ final class PromptQuickTests: XCTestCase {
         XCTAssertEqual(panel.search.current, parent.id)
         board.clearContents()
         board.setString("保留", forType: .string)
+        let previous = OperationFeedback.deliver
+        var messages: [String] = []
+        OperationFeedback.deliver = { message, _ in messages.append(message) }
+        defer { OperationFeedback.deliver = previous }
         try key(48, "\t")
-        XCTAssertEqual(board.string(forType: .string), "保留")
-        XCTAssertTrue(panel.isVisible)
-        XCTAssertEqual(panel.search.current, parent.id)
-        XCTAssertNil(owner.frequency.scores()[parent.id])
-        try key(36, "\r")
-        XCTAssertEqual(board.string(forType: .string), "# 总结\n方案🙂")
+        try await waitUntil { run.panel == nil }
+        XCTAssertEqual(messages, ["已复制，按 ⌘V 粘贴"])
+        XCTAssertEqual(board.string(forType: .string), "# 总结\n\n方案🙂")
         XCTAssertFalse(panel.isVisible)
         XCTAssertNotNil(owner.frequency.scores()[parent.id])
+        let copyOnly = PromptQuickRun(owner: owner, screen: screen, board: board)
+        copyOnly.show(access: .unauthorized)
+        copyOnly.panel?.choose(copyOnly: true)
+        try await waitUntil { copyOnly.panel == nil }
+        XCTAssertEqual(messages.last, "已复制")
+        XCTAssertNil(copyOnly.panel)
         let count = board.changeCount
-        let next = PromptQuickRun(owner: owner, screen: screen, shortcut: "⌃⌥P", board: board)
-        next.show(canInsert: false)
+        let next = PromptQuickRun(owner: owner, screen: screen, board: board)
+        next.show(access: .unauthorized)
         next.cancel()
         XCTAssertNil(next.panel)
         XCTAssertEqual(board.changeCount, count)
@@ -372,7 +344,7 @@ final class PromptQuickTests: XCTestCase {
         guard NSScreen.main != nil else { throw XCTSkip("Requires a macOS display") }
         let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
         let key = Key()
-        owner.quick = PromptQuickController(owner: owner, makeKey: { key }, permission: { false }, stopPalette: { _ in })
+        owner.quick = PromptQuickController(owner: owner, makeKey: { key }, permission: { .unauthorized })
         owner.restore()
         defer { owner.stop() }
         let existing = PromptConnection(keySuffix: "0000")

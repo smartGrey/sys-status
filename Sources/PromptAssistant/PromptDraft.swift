@@ -95,152 +95,183 @@ struct PromptDraft: View {
     }
 }
 
-struct PromptInspector: View {
-    @ObservedObject var owner: PromptController
-    @State private var comparing: UUID?
-    @State private var position = [UUID: Int]()
+enum PromptDraftRow: Identifiable {
+    enum ID: Hashable {
+        case reference([UUID])
+        case match(PromptMatch.ID)
 
-    @State private var folded = Set<[UUID]>()
-
-    var body: some View {
-        let references = owner.composition.references
-        let roots = owner.composition.links.count
-        let active = owner.hoveredReference ?? owner.locatedReference
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if !references.isEmpty {
-                        heading("草稿引用", roots)
-                        ForEach(PromptBranch.visible(references, folded: folded)) { branch in
-                            reference(branch, active: active)
-                        }
-                    }
-                    if !owner.matchesInDraft.isEmpty {
-                        if roots > 0 { Divider().padding(.vertical, 12) }
-                        heading("文字匹配", owner.matchesInDraft.count)
-                        ForEach(Array(owner.matchesInDraft.enumerated()), id: \.element.id) { index, match in
-                            row(match, index)
-                            if index + 1 < owner.matchesInDraft.count { PromptRowDivider() }
-                        }
-                    } else if references.isEmpty {
-                        Text("草稿引用").font(.headline).padding(.horizontal, 9)
-                        Text("暂无引用或匹配").foregroundStyle(.tertiary).font(.callout).padding(9)
-                    }
-                }.padding(.vertical, 16)
-            }
-            .onChange(of: owner.hoveredReference) { _, id in
-                guard let id, owner.textView?.isUnderPointer == true else { return }
-                let path = (1...id.count).map { Array(id.prefix($0)) }
-                proxy.scrollTo(path.first(where: { folded.contains($0) }) ?? id)
-            }
-            .onChange(of: owner.document.draftID) { folded.removeAll(); position.removeAll() }
+        var referencePath: [UUID]? {
+            if case .reference(let path) = self { return path }
+            return nil
         }
     }
 
-    private func heading(_ title: String, _ count: Int) -> some View {
-        HStack {
-            Text(title).font(.headline)
-            Text("\(count)").monospacedDigit().foregroundStyle(.secondary)
-        }.padding(.horizontal, 9).padding(.bottom, 7)
+    case reference(PromptOccurrence, rails: IndexSet)
+    case match(PromptMatch)
+
+    var id: ID {
+        switch self {
+        case .reference(let ref, _): .reference(ref.id)
+        case .match(let hit): .match(hit.id)
+        }
     }
 
-    private func reference(_ branch: PromptBranch, active: [UUID]?) -> some View {
-        let ref = branch.ref
-        let collapsed = folded.contains(ref.id)
-        let path = active?.starts(with: ref.id) == true
-        let selected = active == ref.id || (collapsed && path)
-        let depth = min(ref.depth, 4)
+    // Both inputs follow the draft's UTF-16 offsets. Keep the original traversal
+    // order for references that start together, including identical parent/child ranges.
+    static func ordered(_ refs: [PromptOccurrence], matches: [PromptMatch]) -> [Self] {
+        var lastChild = [[UUID]: Int]()
+        for (i, ref) in refs.enumerated() where ref.depth > 0 {
+            lastChild[Array(ref.id.dropLast())] = i
+        }
+        var rows = [Self](), rails = IndexSet()
+        var pending = matches[...]
+        for (i, ref) in refs.enumerated() {
+            while let hit = pending.first, hit.range.location < ref.range.location {
+                rows.append(.match(hit))
+                pending.removeFirst()
+            }
+            if ref.depth == 0 {
+                rails.removeAll()
+            } else {
+                let level = ref.depth - 1
+                if lastChild[Array(ref.id.dropLast())] == i { rails.remove(level) }
+                else { rails.insert(level) }
+            }
+            rows.append(.reference(ref, rails: rails))
+        }
+        rows.append(contentsOf: pending.map(Self.match))
+        return rows
+    }
+}
+
+struct PromptInspector: View {
+    @ObservedObject var owner: PromptController
+    @State private var comparing: PromptMatch.ID?
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if owner.draftRows.isEmpty {
+                        Text("暂无引用或匹配").foregroundStyle(.tertiary).font(.callout).padding(6)
+                    }
+                    ForEach(owner.draftRows) { row in
+                        item(row)
+                            .frame(height: 26)
+                            .contentShape(Rectangle())
+                            .onHover { over in
+                                if over { owner.hoveredTarget = row.id }
+                                else if owner.hoveredTarget == row.id { owner.hoveredTarget = nil }
+                            }
+                    }
+                }.padding(.horizontal, 5).padding(.vertical, 11)
+            }
+            .onChange(of: owner.hoveredTarget) { _, target in
+                guard let target, owner.textView?.isUnderPointer == true else { return }
+                proxy.scrollTo(target)
+            }
+            .onChange(of: owner.matchesInDraft) { _, matches in
+                if let comparing, !matches.contains(where: { $0.id == comparing }) { self.comparing = nil }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func item(_ row: PromptDraftRow) -> some View {
+        switch row {
+        case .reference(let ref, let rails):
+            reference(ref, rails: rails)
+        case .match(let hit):
+            match(hit)
+        }
+    }
+
+    private func reference(_ ref: PromptOccurrence, rails: IndexSet) -> some View {
         let ink = Color(nsColor: PromptInk.source)
+        let selected = owner.activeTarget == .reference(ref.id)
+        let path = owner.activeTarget?.referencePath?.starts(with: ref.id) == true
         return HStack(spacing: 0) {
-            if depth > 0 {
-                Canvas { context, size in
-                    var lines = Path()
-                    for level in 0..<depth {
-                        let x = CGFloat(level * 10) + 8.5
-                        if level == depth - 1 || branch.rails.contains(level) {
-                            lines.move(to: CGPoint(x: x, y: 0))
-                            lines.addLine(to: CGPoint(x: x, y: level == depth - 1 && !branch.rails.contains(level) ? 13.5 : size.height))
-                        }
-                        if level == depth - 1 {
-                            lines.move(to: CGPoint(x: x, y: 13.5))
-                            lines.addLine(to: CGPoint(x: x + 6, y: 13.5))
-                        }
-                    }
-                    context.stroke(lines, with: .color(ink.opacity(path ? 0.65 : 0.29)), lineWidth: 1)
-                }.frame(width: CGFloat(depth * 10))
+            if ref.depth == 0 {
+                Text("@").fontWeight(.semibold).foregroundStyle(ink).frame(width: 21)
+            } else {
+                guides(depth: ref.depth, rails: rails, ink: ink.opacity(path ? 0.65 : 0.31))
             }
-            if branch.hasChildren {
-                Button {
-                    if collapsed { folded.remove(ref.id) } else { folded.insert(ref.id) }
-                } label: {
-                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
-                        .frame(width: 17, height: 26).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityLabel(collapsed ? "展开" : "折叠")
-            } else { Color.clear.frame(width: depth > 0 ? 8 : 17) }
-            HStack(spacing: 4) {
-                if ref.depth == 0 { Text("@").fontWeight(.semibold).foregroundStyle(ink) }
-                Text(verbatim: ref.path.last ?? "").lineLimit(1)
-                    .fontWeight(ref.depth == 0 || path ? .medium : .regular)
-                    .foregroundStyle(ref.depth == 0 || path ? ink : Color.primary.opacity(0.82))
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(Rectangle())
-            .onTapGesture(count: 2) {
-                if let entry = owner.library.entries[ref.source] { owner.present(.editor(entry)) }
-            }
-            .simultaneousGesture(TapGesture().onEnded { owner.locate(ref) })
-            .accessibilityAddTraits(.isButton).accessibilityAction { owner.locate(ref) }
-            .help(ref.path.joined(separator: " › ") + "\n单击定位，双击编辑原文")
-        }.padding(.horizontal, 6).frame(height: 26)
-            .background(ink.opacity(selected ? 0.14 : path ? 0.055 : 0))
-            .contentShape(Rectangle())
-            .onHover { over in
-                if over { owner.hoveredReference = ref.id }
-                else if owner.hoveredReference == ref.id { owner.hoveredReference = nil }
-            }
+            Text(verbatim: ref.path.last ?? "").lineLimit(1)
+                .fontWeight(ref.depth == 0 || path ? .medium : .regular)
+                .foregroundStyle(ref.depth == 0 || path ? ink : Color.primary.opacity(0.82))
+        }
+        .padding(.horizontal, 3)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(ink.opacity(selected ? 0.14 : path ? 0.055 : 0), in: RoundedRectangle(cornerRadius: 6))
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            if let entry = owner.library.entries[ref.source] { owner.present(.editor(entry)) }
+        }
+        .simultaneousGesture(TapGesture().onEnded { owner.locate(.reference(ref.id)) })
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("引用，" + ref.path.joined(separator: "，"))
+        .accessibilityAddTraits(.isButton).accessibilityAction { owner.locate(.reference(ref.id)) }
+        .help(ref.path.joined(separator: " › ") + "\n单击定位，双击编辑原文")
     }
 
-    private func row(_ match: PromptMatch, _ index: Int) -> some View {
-        let active = owner.hoveredMatch == match.id
-        let color = Color(nsColor: PromptInk.color(index))
-        return HStack(spacing: 5) {
-            Button {
-                let offset = position[match.id, default: 0] % match.ranges.count
-                owner.select(match.ranges[offset].clipped(to: owner.composition.length))
-                position[match.id] = offset + 1
-            } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Capsule().fill(color).frame(width: 14, height: 3).offset(y: -4)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(match.name).lineLimit(2).multilineTextAlignment(.leading)
-                        if match.partial || match.ranges.count > 1 {
-                            Text((match.partial ? "局部匹配" : "完整匹配") + (match.ranges.count > 1 ? " · \(match.ranges.count) 处" : ""))
-                                .font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.help("定位匹配内容，多次点击切换位置")
-            Button { comparing = match.id } label: {
-                Image(systemName: "ellipsis").font(.caption2).frame(width: 17, height: 18).contentShape(Rectangle())
-            }.opacity(active ? 1 : 0.32).help("对比原文")
-                .popover(isPresented: Binding(get: { comparing == match.id }, set: { if !$0 { comparing = nil } })) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 9) {
-                            Text("库中原文").font(.headline)
-                            Text(owner.library.bodies[match.id] ?? "")
-                            Divider()
-                            Text("草稿匹配").font(.headline)
-                            let raw = owner.composition.raw as NSString
-                            ForEach(match.ranges, id: \.self) { r in Text(raw.substring(with: r.clipped(to: raw.length))) }
-                        }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-                    }.frame(width: 310, height: 260).padding()
+    private func guides(depth: Int, rails: IndexSet, ink: Color) -> some View {
+        let indent = min(depth, 4)
+        return Canvas { context, size in
+            var lines = Path()
+            for level in 0..<indent {
+                let x = CGFloat(level * 12) + 20.5
+                let elbow = level == indent - 1
+                let continues = rails.contains(elbow ? depth - 1 : level)
+                if elbow || continues {
+                    lines.move(to: CGPoint(x: x, y: 0))
+                    lines.addLine(to: CGPoint(x: x, y: continues ? size.height : 13.5))
                 }
-        }.buttonStyle(.plain).padding(.horizontal, 9).padding(.vertical, 6)
-            .background(active ? color.opacity(0.11) : .clear)
-            .onHover { over in
-                if over { owner.hoveredMatch = match.id }
-                else if active { owner.hoveredMatch = nil }
+                if elbow {
+                    lines.move(to: CGPoint(x: x, y: 13.5))
+                    lines.addLine(to: CGPoint(x: x + 7, y: 13.5))
+                }
             }
+            context.stroke(lines, with: .color(ink), lineWidth: 1)
+        }.frame(width: CGFloat(21 + indent * 12))
+    }
+
+    private func match(_ hit: PromptMatch) -> some View {
+        let active = owner.activeTarget == .match(hit.id)
+        let color = Color(nsColor: PromptInk.color(hit.sourceIndex))
+        let type = hit.partial ? "局部匹配" : "完整匹配"
+        return HStack(spacing: 0) {
+            Button { owner.locate(.match(hit.id)) } label: {
+                HStack(spacing: 0) {
+                    Capsule().fill(color).frame(width: 13, height: 3).frame(width: 21)
+                    Text(verbatim: hit.name).lineLimit(1)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .accessibilityLabel(type + "，" + hit.name)
+            .help(hit.name + " · " + type + "\n单击定位")
+            Button { comparing = hit.id } label: {
+                Image(systemName: "ellipsis").font(.caption2).frame(width: 19, height: 20).contentShape(Rectangle())
+            }
+            .foregroundStyle(.secondary)
+            .opacity(active || comparing == hit.id ? 1 : 0)
+            .help("对比原文")
+            .accessibilityLabel("对比原文")
+            .popover(isPresented: Binding(get: { comparing == hit.id }, set: {
+                if !$0 && comparing == hit.id { comparing = nil }
+            })) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 9) {
+                        Text("库中原文").font(.headline)
+                        Text(verbatim: owner.library.bodies[hit.source] ?? "")
+                        Divider()
+                        Text("草稿片段 · " + type).font(.headline)
+                        let raw = owner.composition.raw as NSString
+                        Text(verbatim: raw.substring(with: hit.range.clipped(to: raw.length)))
+                    }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                }.frame(width: 310, height: 260).padding()
+            }
+        }
+        .buttonStyle(.plain).padding(.horizontal, 3)
+        .background(color.opacity(active ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 6))
     }
 }
 
@@ -272,33 +303,5 @@ struct PromptActionStyle: ButtonStyle {
             .background((selected ? Color.accentColor : Color.secondary)
                 .opacity(configuration.isPressed ? 0.25 : 0.13), in: RoundedRectangle(cornerRadius: 6))
             .opacity(enabled ? 1 : 0.45)
-    }
-}
-
-struct PromptBranch: Identifiable {
-    let ref: PromptOccurrence
-    var id: [UUID] { ref.id }
-    let hasChildren: Bool
-    let rails: IndexSet
-
-    static func visible(_ refs: [PromptOccurrence], folded: Set<[UUID]>) -> [Self] {
-        // The last child of each parent ends its vertical guide at the elbow.
-        var last = [[UUID]: Int]()
-        for (i, ref) in refs.enumerated() where ref.depth > 0 {
-            last[Array(ref.id.dropLast())] = i
-        }
-        var rails = IndexSet(), hiddenBelow: Int?
-        var result = [Self]()
-        for (i, ref) in refs.enumerated() {
-            if let hiddenBelow, ref.depth > hiddenBelow { continue }
-            hiddenBelow = folded.contains(ref.id) ? ref.depth : nil
-            if ref.depth > 0 {
-                let level = min(4, ref.depth) - 1
-                if last[Array(ref.id.dropLast())] != i { rails.insert(level) }
-                else { rails.remove(level) }
-            }
-            result.append(.init(ref: ref, hasChildren: i + 1 < refs.count && refs[i + 1].depth > ref.depth, rails: rails))
-        }
-        return result
     }
 }

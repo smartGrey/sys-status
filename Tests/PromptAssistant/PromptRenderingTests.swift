@@ -61,9 +61,9 @@ final class PromptRenderingTests: XCTestCase {
         owner.document = PromptDocument(entries: [source], draft: [
             .init(text: "请写"), .init(source: source.id, inline: true), .init(text: "。", inline: true)
         ])
-        let hit = PromptMatch(id: UUID(), name: "整句", ranges: [owner.composition.full], partial: false)
+        let hit = PromptMatch(source: UUID(), name: "整句", range: owner.composition.full, partial: false, sourceIndex: 0)
         owner.matchesInDraft = [hit]
-        owner.hoveredMatch = hit.id
+        owner.hoveredTarget = .match(hit.id)
         let editor = PromptTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
         editor.configure(owner)
         let manager = try XCTUnwrap(editor.layoutManager as? PromptLayoutManager)
@@ -75,7 +75,7 @@ final class PromptRenderingTests: XCTestCase {
             XCTAssertEqual(marked, !NSLocationInRange(offset, run.range))
         }
         XCTAssertEqual(owner.composition.raw, "请写周报。")
-        owner.hoveredMatch = nil
+        owner.hoveredTarget = nil
         editor.sync()
         XCTAssertTrue(manager.matched.isEmpty)
     }

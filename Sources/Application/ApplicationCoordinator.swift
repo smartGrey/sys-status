@@ -134,6 +134,7 @@ final class ApplicationCoordinator: NSObject, NSApplicationDelegate {
         systemStatus.restore()
         desktop.restore()
         prompts.restore()
+        LegacyPromptPalette.retireIfInstalled()
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(self, selector: #selector(systemWillSleep), name: NSWorkspace.willSleepNotification, object: nil)
         center.addObserver(self, selector: #selector(systemWillPowerOff), name: NSWorkspace.willPowerOffNotification, object: nil)

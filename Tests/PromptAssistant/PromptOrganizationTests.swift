@@ -21,18 +21,18 @@ final class PromptOrganizationTests: XCTestCase {
         XCTAssertEqual(refs.map(\.depth), [0, 1, 0, 1])
         XCTAssertEqual(Set(refs.map(\.id)).count, 4)
         XCTAssertEqual(refs[0].range, refs[1].range)
-        XCTAssertEqual(PromptBranch.visible(refs, folded: [refs[0].id]).map(\.ref), [refs[0],refs[2],refs[3]])
+        XCTAssertEqual(owner.draftRows.map(\.id), refs.map { .reference($0.id) })
         owner.document.draft[0].text += "增加内容"
         XCTAssertEqual(owner.composition.references.map(\.id), refs.map(\.id))
         let view = PromptTextView(frame: NSRect(x: 0, y: 0, width: 380, height: 210))
         owner.selection = NSRange(location: 0, length: 2)
         view.configure(owner)
-        owner.locate(refs[3])
-        XCTAssertEqual(owner.locatedReference, refs[3].id)
+        owner.locate(.reference(refs[3].id))
+        XCTAssertEqual(owner.locatedTarget, .reference(refs[3].id))
         XCTAssertEqual(view.selectedRange(), NSRange(location: 0, length: 2))
         XCTAssertEqual(owner.selection, view.selectedRange())
         owner.resetDraft()
-        XCTAssertNil(owner.locatedReference)
+        XCTAssertNil(owner.locatedTarget)
     }
 
     func testPlainMatchesCannotCrossReferencesOrConsumeTheirContents() {
@@ -42,11 +42,96 @@ final class PromptOrganizationTests: XCTestCase {
         let body = PromptComposition([.init(text: leaf.blocks[0].text), .init(source: leaf.id, inline: true),
                                       .init(text: leaf.blocks[0].text, inline: true)], library: graph)
         let index = PromptMatcher(graph)
-        XCTAssertEqual(index.matches(body.raw).map(\.id), [full.id])
+        XCTAssertEqual(index.matches(body.raw).map(\.source), [full.id])
         let hits = index.matches(body.raw, excluding: body.links.map(\.range))
-        XCTAssertEqual(hits.map(\.id), [leaf.id])
-        XCTAssertEqual(hits.first?.ranges, [body.spans[0].range, body.spans[2].range])
+        XCTAssertEqual(hits.map(\.source), [leaf.id, leaf.id])
+        XCTAssertEqual(hits.map(\.range), [body.spans[0].range, body.spans[2].range])
+        XCTAssertEqual(hits.map(\.sourceIndex), [0, 0])
         XCTAssertTrue(index.matches(body.raw, excluding: [body.full]).isEmpty)
+    }
+
+    func testInterleavedMatchesAndNestedReferencesTrackEachOccurrence() throws {
+        let owner = try controller()
+        defer { owner.stop() }
+        let exact = "请说明你的判断依据并且逐个向我提问"
+        let partial = "请说明你的判断依据并且逐个向他提问"
+        let ask = PromptEntry(title: "提问", blocks: [.init(text: exact)])
+        let other = PromptEntry(title: "分工", blocks: [.init(text: "写明每项任务的截止日期")])
+        let parent = PromptEntry(title: "计划", blocks: [.init(source: ask.id)])
+        owner.document = .init(entries: [ask, other, parent], draft: [
+            .init(text: "开头🌳" + exact), .init(source: parent.id, inline: true),
+            .init(text: other.blocks[0].text), .init(source: parent.id),
+            .init(text: "⟦图:A⟧" + partial)
+        ])
+        let body = owner.composition
+        let refs = body.references
+        let hits = PromptMatcher(owner.library).matches(body.raw, excluding: body.links.map(\.range))
+        owner.matchesInDraft = hits
+        XCTAssertEqual(hits.map(\.partial), [false, false, true])
+        XCTAssertEqual(hits.map(\.sourceIndex), [0, 1, 0])
+        XCTAssertEqual(hits.map { (body.raw as NSString).substring(with: $0.range) }, [exact, other.blocks[0].text, partial])
+        guard hits.count == 3, refs.count == 4 else { return XCTFail("Unexpected occurrence count") }
+        XCTAssertEqual(owner.draftRows.map(\.id), [
+            .match(hits[0].id), .reference(refs[0].id), .reference(refs[1].id),
+            .match(hits[1].id), .reference(refs[2].id), .reference(refs[3].id), .match(hits[2].id)
+        ])
+        let view = PromptTextView(frame: NSRect(x: 0, y: 0, width: 480, height: 240))
+        let original = NSRange(location: 0, length: 2)
+        owner.selection = original
+        view.configure(owner)
+        let display = PromptDisplay(body, show: true)
+        for run in display.referenceRuns {
+            XCTAssertEqual(view.draftTarget(at: run.range.location), .reference(run.ref.id))
+        }
+        for hit in hits {
+            XCTAssertEqual(view.draftTarget(at: display.displayRange(hit.range).location), .match(hit.id))
+        }
+        owner.locate(.match(hits[2].id))
+        view.sync()
+        XCTAssertEqual(owner.activeTarget, .match(hits[2].id))
+        let storage = try XCTUnwrap(view.textStorage)
+        func underline(_ hit: PromptMatch) -> Int? {
+            storage.attribute(.underlineStyle, at: display.displayRange(hit.range).location, effectiveRange: nil) as? Int
+        }
+        XCTAssertEqual(underline(hits[0]), NSUnderlineStyle.single.rawValue)
+        XCTAssertEqual(underline(hits[2]), NSUnderlineStyle.thick.rawValue)
+        owner.hoveredTarget = .match(hits[0].id)
+        view.sync()
+        XCTAssertEqual(underline(hits[0]), NSUnderlineStyle.thick.rawValue)
+        XCTAssertEqual(underline(hits[2]), NSUnderlineStyle.single.rawValue)
+        XCTAssertEqual(owner.selection, original)
+        XCTAssertEqual(view.selectedRange(), original)
+        owner.resetDraft()
+        owner.locate(.match(hits[2].id))
+        XCTAssertNil(owner.activeTarget)
+        XCTAssertTrue(owner.draftRows.isEmpty)
+    }
+
+    func testMatchRowsRefreshAfterTypingUndoRedoAndReset() async throws {
+        let owner = try controller()
+        owner.restore()
+        defer { owner.stop() }
+        let text = "请列出每个决定的理由"
+        let item = PromptEntry(title: "理由", blocks: [.init(text: text)])
+        owner.document = .init(entries: [item], draft: [.init(source: item.id)])
+        let reference = try XCTUnwrap(owner.draftRows.first?.id)
+        owner.type(text, range: .init(location: 0, length: 0))
+        try await waitUntil { owner.draftRows.count == 2 }
+        let hit = try XCTUnwrap(owner.matchesInDraft.first)
+        XCTAssertEqual(owner.draftRows.map(\.id), [.match(hit.id), reference])
+        owner.hoveredTarget = .match(hit.id)
+        owner.undoDraft()
+        XCTAssertNil(owner.activeTarget)
+        XCTAssertEqual(owner.draftRows.map(\.id), [reference])
+        owner.redoDraft()
+        try await waitUntil { owner.matchesInDraft.first?.id == hit.id }
+        XCTAssertEqual(owner.draftRows.map(\.id), [.match(hit.id), reference])
+        owner.type("改", range: NSRange(location: 0, length: 1))
+        owner.type(text, range: NSRange(location: 0, length: 1))
+        owner.resetDraft()
+        try await Task.sleep(for: .milliseconds(320))
+        XCTAssertTrue(owner.matchesInDraft.isEmpty)
+        XCTAssertTrue(owner.draftRows.isEmpty)
     }
 
     func testRepeatedNestedReferencesSurviveFolderChangesAndReload() throws {
@@ -62,9 +147,7 @@ final class PromptOrganizationTests: XCTestCase {
         let refs = doc.composition.references
         XCTAssertEqual(refs.map(\.depth), [0, 1, 2, 0, 1, 2, 3])
         XCTAssertEqual(Set(refs.map(\.id)).count, refs.count)
-        let collapsed = PromptBranch.visible(refs, folded: [refs[1].id, refs[4].id])
-        XCTAssertEqual(collapsed.map(\.ref), [refs[0], refs[1], refs[3], refs[4]])
-        XCTAssertTrue(collapsed.last?.hasChildren == true)
+        XCTAssertEqual(PromptDraftRow.ordered(refs, matches: []).map(\.id), refs.map { .reference($0.id) })
         doc.removeFolder(folder.id)
         try owner.store.save(doc)
         let loaded = try owner.store.load()

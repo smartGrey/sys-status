@@ -47,9 +47,13 @@ private final class Query: NSTextView {
     weak var owner: PromptQuickPanel?
     override var needsPanelToBecomeKey: Bool { true }
     override func keyDown(with event: NSEvent) {
-        if !hasMarkedText(),
-            event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
-        {
+        guard !hasMarkedText() else { super.keyDown(with: event); return }
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if flags == .shift, event.keyCode == 36 || event.keyCode == 76 {
+            if !event.isARepeat { owner?.choose(copyOnly: true) }
+            return
+        }
+        if flags.isEmpty {
             switch event.keyCode {
             case 125:
                 owner?.search.move(1)
@@ -61,7 +65,7 @@ private final class Query: NSTextView {
                 if !event.isARepeat { owner?.choose() }
                 return
             case 53:
-                owner?.finish?(nil)
+                owner?.finish?(nil, false)
                 return
             default: break
             }
@@ -107,20 +111,23 @@ final class PromptQuickPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     let search: PromptReferenceSearch
-    var finish: ((UUID?) -> Void)?
+    var finish: ((UUID?, Bool) -> Void)?
     private let query = Query()
+    private let hint = NSTextField(labelWithString: "")
+    private let info = NSImageView(frame: NSRect(x: 20, y: 12, width: 14, height: 14))
     private let tips = NSTextField(labelWithString: "")
     private var clicks: Any?
     private var localClicks: Any?
     private var showing = false
 
-    init(search: PromptReferenceSearch, shortcut: String) {
+    init(search: PromptReferenceSearch) {
         self.search = search
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: 470, height: 322),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         isFloatingPanel = true
+        allowsToolTipsWhenApplicationIsInactive = true
         title = "快速取用提示词"
         QuickSurface.configure(self)
         let surface = QuickSurface(radius: 17)
@@ -162,19 +169,38 @@ final class PromptQuickPanel: NSPanel {
         results.sizingOptions = []
         results.frame = NSRect(x: 9, y: 43, width: 452, height: 215)
         surface.addSubview(results)
-        let key = NSTextField(labelWithString: shortcut + "  唤起面板")
-        key.frame = NSRect(x: 20, y: 8, width: 134, height: 18)
+        info.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
+        info.contentTintColor = .secondaryLabelColor
+        info.setAccessibilityElement(false)
+        info.isHidden = true
+        surface.addSubview(info)
+        hint.frame = NSRect(x: 20, y: 8, width: 134, height: 18)
         tips.frame = NSRect(x: 154, y: 8, width: 296, height: 18)
         tips.alignment = .right
-        for label in [key, tips] {
+        for label in [hint, tips] {
             label.font = .systemFont(ofSize: 11.5)
             label.textColor = .secondaryLabelColor
             surface.addSubview(label)
         }
     }
 
-    func present(on screen: NSScreen, action: String) {
-        tips.stringValue = action
+    func updateStatus(_ status: PromptPasteStatus) {
+        let help = status.panelHelp
+        info.isHidden = help == nil
+        info.toolTip = help
+        hint.toolTip = help
+        hint.setAccessibilityHelp(help)
+        hint.stringValue = status == .ready ? "⇧↩  只复制" : status.title
+        let x: CGFloat = help == nil ? 20 : info.frame.maxX + 4
+        hint.frame = NSRect(x: x, y: 8, width: tips.frame.minX - x, height: 18)
+        tips.stringValue = "↑ ↓  选择      ↩  " + (status == .ready ? "粘贴" : "复制") + "      Esc  取消"
+    }
+
+    func showCopyFailure() {
+        tips.stringValue = "复制失败 · ↩ 重试      Esc  取消"
+    }
+
+    func present(on screen: NSScreen) {
         let area = screen.visibleFrame
         setFrameOrigin(
             .init(x: (area.midX - frame.width / 2).rounded(), y: (area.midY - frame.height / 2).rounded())
@@ -185,10 +211,10 @@ final class PromptQuickPanel: NSPanel {
         orderFrontRegardless()
         let buttons: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         clicks = NSEvent.addGlobalMonitorForEvents(matching: buttons) { [weak self] _ in
-            self?.finish?(nil)
+            self?.finish?(nil, false)
         }
         localClicks = NSEvent.addLocalMonitorForEvents(matching: buttons) { [weak self] event in
-            if event.window !== self { self?.finish?(nil) }
+            if event.window !== self { self?.finish?(nil, false) }
             return event
         }
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -197,16 +223,17 @@ final class PromptQuickPanel: NSPanel {
     }
 
     @objc private func deactivated() {
-        if showing { finish?(nil) }
+        if showing { finish?(nil, false) }
     }
 
     override func resignKey() {
         super.resignKey()
-        if showing { finish?(nil) }
+        if showing { finish?(nil, false) }
     }
 
-    func choose() {
-        if let current = search.current { finish?(current) }
+    func choose(copyOnly: Bool = false) {
+        guard !query.hasMarkedText(), let current = search.current else { return }
+        finish?(current, copyOnly)
     }
 
     func dismiss() {

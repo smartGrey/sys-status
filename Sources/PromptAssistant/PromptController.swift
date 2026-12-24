@@ -28,7 +28,9 @@ final class PromptController: NSObject, ObservableObject, NSWindowDelegate {
             }
             if catalogChanged || oldValue.sort != document.sort || oldValue.folders != document.folders ||
                 oldValue.manualOrder != document.manualOrder { cachedIndex = nil }
-            if libraryChanged || draftChanged { refreshMatches(rebuild: libraryChanged) }
+            if libraryChanged || draftChanged || oldValue.draftID != document.draftID {
+                refreshMatches(rebuild: libraryChanged)
+            }
             if oldValue.draftID != document.draftID { find.close(self, reset: true) }
             else if libraryChanged || draftChanged { find.refresh(self) }
             guard ready else { return }
@@ -73,23 +75,26 @@ final class PromptController: NSObject, ObservableObject, NSWindowDelegate {
     @Published var dialog: Dialog?
     private var nextRemoval: PromptRemoval?
     var presentingDialog: Bool { dialog != nil || nextRemoval != nil }
-    @Published var matchesInDraft: [PromptMatch] = []
-    @Published var hoveredMatch: UUID?
-    @Published var hoveredReference: [UUID]? {
+    private(set) var draftRows = [PromptDraftRow]()
+    @Published var matchesInDraft: [PromptMatch] = [] {
+        didSet { draftRows = PromptDraftRow.ordered(composition.references, matches: matchesInDraft) }
+    }
+    @Published var hoveredTarget: PromptDraftRow.ID? {
         didSet { textView?.needsDisplay = true }
     }
-    @Published private(set) var locatedReference: [UUID]?
+    @Published private(set) var locatedTarget: PromptDraftRow.ID?
+    var activeTarget: PromptDraftRow.ID? { hoveredTarget ?? locatedTarget }
     private var locating: Task<Void, Never>?
 
-    func locate(_ ref: PromptOccurrence) {
-        guard let view = textView, view.revealReference(ref.id) else { return }
+    func locate(_ target: PromptDraftRow.ID) {
+        guard let view = textView, view.reveal(target) else { return }
         locating?.cancel()
-        locatedReference = ref.id
+        locatedTarget = target
         view.needsDisplay = true
         locating = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(900))
             guard !Task.isCancelled else { return }
-            self?.locatedReference = nil
+            self?.locatedTarget = nil
             self?.textView?.needsDisplay = true
         }
     }
@@ -151,10 +156,10 @@ final class PromptController: NSObject, ObservableObject, NSWindowDelegate {
         }
         let raw = composition.raw
         let links = composition.links.map(\.range)
-        if hoveredReference != nil { hoveredReference = nil }
-        if locatedReference != nil { locating?.cancel(); locatedReference = nil }
-        if !matchesInDraft.isEmpty { matchesInDraft = [] }
-        if hoveredMatch != nil { hoveredMatch = nil }
+        if hoveredTarget != nil { hoveredTarget = nil }
+        if locatedTarget != nil { locating?.cancel(); locatedTarget = nil }
+        // Rebuild the reference rows immediately, even when no matches were visible.
+        matchesInDraft = []
         guard !raw.isEmpty, !graph.entries.isEmpty, let matcher else { return }
         matching = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))

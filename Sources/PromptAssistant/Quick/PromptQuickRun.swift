@@ -1,80 +1,66 @@
 import AppKit
 import Carbon
 
-/// A run can make one insertion attempt. Once the panel returns for clipboard
-/// confirmation, even a different selection can only be copied.
+/// One selection may write the pasteboard once and post at most one paste command.
 @MainActor
 final class PromptQuickRun {
     private weak var owner: PromptController?
     private let screen: NSScreen
     private let board: NSPasteboard
-    private let generation: Int
-    private let session = UUID()
-    private let shortcut: String
+    private var target: NSRunningApplication?
     private var focus: PromptInputFocus?
-    private var keyboard = ""
-    private var bundle = ""
+    private var status: PromptPasteStatus = .noField
     private var task: Task<Void, Never>?
     private var ended = false
     private var submitting = false
-    private var manualCopy = false
+    private var retryCopyOnly: UUID?
     private(set) var panel: PromptQuickPanel?
     var finished: (() -> Void)?
-    var unavailable: (() -> Void)?
 
-    init(owner: PromptController, screen: NSScreen, shortcut: String, board: NSPasteboard = .general) {
+    init(owner: PromptController, screen: NSScreen, board: NSPasteboard = .general) {
         self.owner = owner
         self.screen = screen
-        self.shortcut = shortcut
         self.board = board
-        generation = board.changeCount
     }
 
-    func show(canInsert: Bool, checkSecureField: Bool = false) {
-        guard !IsSecureEventInputEnabled() else { end(); return }
-        if let target = NSWorkspace.shared.frontmostApplication, let id = target.bundleIdentifier,
-           canInsert || checkSecureField, NSApp.keyWindow == nil || target.processIdentifier == getpid() {
-            let captured = PromptInputFocus.read(target.processIdentifier)
-            if captured.protected { end(); return }
-            if let candidate = captured.focus {
-                focus = candidate
-                keyboard = PromptPaletteService.keyboard()
-                bundle = id
-                if canInsert, Self.supportsInsertion(id), !keyboard.isEmpty {
-                    task = Task { [weak self, session] in
-                        let reply = await PaletteLink.request(.init(session: session, pid: candidate.pid, bundle: id))
-                        guard let self, !self.ended else { return }
-                        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == candidate.pid,
-                              !IsSecureEventInputEnabled() else { self.end(); return }
-                        if reply == .unavailable { self.unavailable?() }
-                        self.present(inserting: reply == .ready && candidate.same())
-                    }
-                    return
-                }
-            }
+    func show(access: PromptPasteStatus) {
+        guard let owner, !IsSecureEventInputEnabled() else { end(); return }
+        target = NSWorkspace.shared.frontmostApplication
+        status = access
+        if access != .unauthorized, let target {
+            let captured = PromptInputFocus.capture(target)
+            guard !captured.protected else { end(); return }
+            focus = captured.focus
+            focus?.onChange = { [weak self] check in self?.handleFocus(check) }
+            focus?.observe()
         }
-        present(inserting: false)
-    }
-
-    static func supportsInsertion(_ bundle: String) -> Bool {
-        guard !bundle.isEmpty else { return false }
-        return !["com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty",
-                 "org.alacritty", "net.kovidgoyal.kitty", "dev.warp.Warp-Stable",
-                 "com.github.wez.wezterm"].contains(bundle)
-    }
-
-    private func present(inserting: Bool) {
-        guard let owner else { end(); return }
-        if !inserting { releaseFocus() }
-        let panel = PromptQuickPanel(search: PromptReferenceSearch(owner: owner), shortcut: shortcut)
+        if access == .ready, focus == nil { status = .noField }
+        let panel = PromptQuickPanel(search: PromptReferenceSearch(owner: owner))
         self.panel = panel
-        panel.finish = { [weak self] in self?.choose($0) }
-        panel.present(on: screen, action: "↑ ↓  选择      ↩  " + (inserting ? "插入" : "复制") + "      Esc  取消")
+        panel.finish = { [weak self] id, copyOnly in self?.choose(id, copyOnly: copyOnly) }
+        panel.updateStatus(status)
+        panel.present(on: screen)
     }
 
-    private func releaseFocus() {
-        focus?.stop()
-        focus = nil
+    private func setStatus(_ status: PromptPasteStatus) {
+        self.status = status
+        panel?.updateStatus(status)
+    }
+
+    private func handleFocus(_ check: PromptInputFocus.Check) {
+        switch check {
+        case .current: break
+        case .protected: end()
+        case .unauthorized: updateAccess(.unauthorized)
+        case .moved, .unavailable:
+            if status == .ready { setStatus(check == .moved ? .moved : .noField) }
+        }
+    }
+
+    func updateAccess(_ access: PromptPasteStatus) {
+        // Regaining permission must not turn a visible copy action into a paste.
+        if access != .ready { setStatus(access) }
+        else if status == .unauthorized || status == .restricted { setStatus(.noField) }
     }
 
     func cancelSelection() {
@@ -83,91 +69,115 @@ final class PromptQuickRun {
 
     func cancel() { end() }
 
-    private func end() {
+    private func end(_ message: String? = nil) {
         guard !ended else { return }
         ended = true
         task?.cancel()
-        releaseFocus()
+        focus?.stop()
+        focus = nil
         panel?.finish = nil
         panel?.dismiss()
         panel = nil
         finished?()
+        if let message { OperationFeedback(screen: screen).show(message) }
     }
 
-    private func choose(_ id: UUID?) {
+    private var stillActive: Bool {
+        guard !ended, !IsSecureEventInputEnabled() else { return false }
+        guard let target else { return true }
+        return !target.isTerminated && NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier
+    }
+
+    private func choose(_ id: UUID?, copyOnly: Bool) {
         guard !ended, !submitting else { return }
-        guard let id, let owner, let entry = owner.library.entries[id], !IsSecureEventInputEnabled() else {
-            end()
-            return
-        }
+        guard let id, let owner, let entry = owner.library.entries[id], stillActive else { end(); return }
         guard let text = owner.exportText(owner.text(of: entry)), !text.isEmpty else {
-            panel?.dismiss()
-            end()
-            OperationFeedback(screen: screen).show("内容已失效，请检查提示词和图片")
+            end("内容已失效，请检查提示词和图片")
             return
         }
         submitting = true
+        let count = board.changeCount
         panel?.dismiss()
-        guard let focus, !manualCopy else { copy(text, id); return }
         task = Task { [weak self] in
+            // Some editors hide their AX focus while the search field is key.
+            // Wait for the original window, then validate before touching the clipboard.
             try? await Task.sleep(for: .milliseconds(28))
-            guard let self, !self.ended else { return }
-            guard !IsSecureEventInputEnabled() else { self.end(); return }
-            let confirmed = await Self.insert(
-                sameTarget: { self.keyboard == PromptPaletteService.keyboard() && focus.same() },
-                send: {
-                    let result = await PaletteLink.request(.init(session: self.session, pid: focus.pid,
-                                                                 bundle: self.bundle, text: text))
-                    if !self.ended, result == .unavailable { self.unavailable?() }
-                    return result
-                },
-                verify: { focus.changed ? nil : focus.confirms(text) }
-            )
-            guard !self.ended else { return }
-            if confirmed {
-                self.owner?.frequency.record(id)
-                self.end()
-            } else { self.copy(text, id) }
+            guard !Task.isCancelled, let self, !self.ended else { return }
+            await self.submit(text, id: id, copyOnly: copyOnly || self.retryCopyOnly == id, count: count)
         }
     }
 
-    // IMK provides no delivery receipt. Only the readback may be retried.
-    // nil means the original field has gone away, so further checks are pointless.
-    static func insert(sameTarget: () -> Bool, send: () async -> PaletteLink.Reply,
-                       verify: () -> Bool?) async -> Bool {
-        guard !Task.isCancelled, sameTarget() else { return false }
-        let result = await send()
-        guard result == .submitted || result == .unknown else { return false }
-        for delay in [20, 35, 55, 100, 135] {
-            try? await Task.sleep(for: .milliseconds(delay))
-            guard !Task.isCancelled, let matches = verify() else { return false }
-            if matches { return true }
-        }
-        return false
-    }
-
-    private func copy(_ text: String, _ id: UUID) {
-        guard !ended, !IsSecureEventInputEnabled() else { end(); return }
-        releaseFocus()
-        let outcome = Self.copy(text, to: board, ifUnchangedSince: manualCopy ? board.changeCount : generation)
-        if outcome == .copied {
-            owner?.frequency.record(id)
-            OperationFeedback(screen: screen).show("已复制")
+    private func submit(_ text: String, id: UUID, copyOnly: Bool, count: Int) async {
+        guard stillActive else { end(); return }
+        if let focus {
+            let check: PromptInputFocus.Check
+            if status == .ready && !copyOnly {
+                check = await PromptInputFocus.afterDismissal {
+                    self.stillActive ? focus.check() : .moved
+                }
+            } else {
+                check = focus.check()
+            }
+            handleFocus(check)
+        } else if let target, AXIsProcessTrusted(), PromptInputFocus.capture(target).protected {
             end()
-        } else {
-            manualCopy = true
+            return
+        }
+        guard stillActive, !Task.isCancelled else { end(); return }
+        let generation: Int
+        switch Self.copy(text, to: board, countAtChoice: count) {
+        case .written(let claim): generation = claim
+        case .changed: end("剪贴板已更新，已取消粘贴"); return
+        case .failed:
             submitting = false
-            panel?.present(on: screen, action: outcome == .changed ? "剪贴板已更新 · ↩ 确认复制" : "复制失败 · ↩ 重试")
+            retryCopyOnly = copyOnly ? id : nil
+            panel?.showCopyFailure()
+            panel?.present(on: screen)
+            return
+        }
+        owner?.frequency.record(id)
+        guard !copyOnly else { end("已复制"); return }
+        guard status == .ready, let focus else { end("已复制，按 ⌘V 粘贴"); return }
+        let check = focus.check()
+        guard check != .protected, stillActive else { end(); return }
+        let outcome = Self.paste(from: board, generation: generation,
+                                 permitted: status == .ready && check == .current && PromptPasteStatus.access == .ready,
+                                 send: { stillActive && Self.postPaste(to: focus.pid) })
+        switch outcome {
+        case .sent: end()
+        case .changed: end("剪贴板已更新，已取消粘贴")
+        case .copyOnly: end("已复制，按 ⌘V 粘贴")
         }
     }
 
-    enum CopyResult { case copied, changed, failed }
+    enum CopyResult: Equatable { case written(Int), changed, failed }
+    enum PasteResult: Equatable { case sent, changed, copyOnly }
 
-    static func copy(_ text: String, to board: NSPasteboard, ifUnchangedSince count: Int) -> CopyResult {
-        guard board.changeCount == count else { return .changed }
+    static func copy(_ text: String, to board: NSPasteboard, countAtChoice: Int) -> CopyResult {
+        // Only changes after this explicit choice can invalidate the paste.
+        guard board.changeCount == countAtChoice else { return .changed }
         let claim = board.prepareForNewContents(with: .currentHostOnly)
-        guard board.changeCount == claim, board.setString(text, forType: .string),
-              board.changeCount == claim, board.string(forType: .string) == text else { return .failed }
-        return .copied
+        guard board.changeCount == claim else { return .changed }
+        let written = board.setString(text, forType: .string)
+        guard board.changeCount == claim else { return .changed }
+        return written ? .written(claim) : .failed
+    }
+
+    static func paste(from board: NSPasteboard, generation: Int, permitted: Bool, send: () -> Bool) -> PasteResult {
+        guard board.changeCount == generation else { return .changed }
+        guard permitted, send() else { return .copyOnly }
+        return .sent
+    }
+
+    private static func postPaste(to pid: pid_t) -> Bool {
+        guard let source = CGEventSource(stateID: .privateState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
+        else { return false }
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        down.postToPid(pid)
+        up.postToPid(pid)
+        return true
     }
 }

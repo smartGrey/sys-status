@@ -1,10 +1,17 @@
 import Foundation
 
 struct PromptMatch: Equatable, Identifiable, Sendable {
-    let id: UUID
+    struct ID: Hashable, Sendable {
+        let source: UUID
+        let range: NSRange
+    }
+    let source: UUID
     let name: String
-    var ranges: [NSRange]
-    var partial: Bool
+    let range: NSRange
+    let partial: Bool
+    // The first appearance of each source determines its underline color.
+    let sourceIndex: Int
+    var id: ID { ID(source: source, range: range) }
 }
 
 // Matching is advisory. It never creates links or edits a draft.
@@ -54,23 +61,19 @@ struct PromptMatcher: Sendable {
 
     // Split before ranking hits so a longer library entry spanning a link
     // cannot hide a shorter valid match in the surrounding ordinary text.
-    func matches(_ raw: String, excluding links: [NSRange]) -> [PromptMatch] {
-        guard !links.isEmpty else { return matches(raw) }
+    func matches(_ raw: String, excluding links: [NSRange] = []) -> [PromptMatch] {
         let text = raw as NSString
-        var start = 0, items = [PromptMatch](), positions = [UUID: Int]()
+        var start = 0, items = [PromptMatch](), sources = [UUID: Int]()
         for gap in links + [NSRange(location: text.length, length: 0)] {
             if Task.isCancelled { return [] }
             if gap.location - start >= 6 {
-                let part = text.substring(with: NSRange(location: start, length: gap.location - start))
-                for var hit in matches(part) {
-                    hit.ranges = hit.ranges.map { $0.shifted(start) }
-                    if let i = positions[hit.id] {
-                        items[i].ranges += hit.ranges
-                        items[i].partial = items[i].partial || hit.partial
-                    } else {
-                        positions[hit.id] = items.count
-                        items.append(hit)
-                    }
+                let part = links.isEmpty ? raw : text.substring(with: NSRange(location: start, length: gap.location - start))
+                for hit in hits(in: part) {
+                    let id = hit.row.id
+                    let index = sources[id] ?? sources.count
+                    sources[id] = index
+                    items.append(PromptMatch(source: id, name: hit.row.name, range: hit.range.shifted(start),
+                                             partial: hit.partial, sourceIndex: index))
                 }
             }
             start = NSMaxRange(gap)
@@ -78,7 +81,7 @@ struct PromptMatcher: Sendable {
         return items
     }
 
-    func matches(_ raw: String) -> [PromptMatch] {
+    private func hits(in raw: String) -> [(row: Row, range: NSRange, partial: Bool)] {
         let sample = Sample(raw)
         let chars = sample.chars
         guard chars.count >= 6 else { return [] }
@@ -140,23 +143,16 @@ struct PromptMatcher: Sendable {
             return $0.row.id.uuidString < $1.row.id.uuidString
         }
         var taken = IndexSet()
-        var groups: [UUID: PromptMatch] = [:]
+        var hits: [(row: Row, range: NSRange, partial: Bool)] = []
         for candidate in candidates {
+            if Task.isCancelled { return [] }
             let end = candidate.start + candidate.length
             let span = candidate.start..<end
             guard !taken.intersects(integersIn: span) else { continue }
             taken.insert(integersIn: span)
             let range = NSUnionRange(sample.positions[candidate.start], sample.positions[end-1])
-            let id = candidate.row.id
-            var match = groups[id] ?? PromptMatch(id: id, name: candidate.row.name, ranges: [], partial: false)
-            match.ranges.append(range)
-            match.partial = match.partial || !candidate.exact
-            groups[id] = match
+            hits.append((candidate.row, range, !candidate.exact))
         }
-        return groups.values.map { group in
-            var copy = group
-            copy.ranges.sort { $0.location < $1.location }
-            return copy
-        }.sorted { $0.ranges[0].location < $1.ranges[0].location }
+        return hits.sorted { $0.range.location < $1.range.location }
     }
 }

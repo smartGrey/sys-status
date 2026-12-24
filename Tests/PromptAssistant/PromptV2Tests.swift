@@ -61,7 +61,7 @@ final class PromptV2Tests: XCTestCase {
         try doc.validate()
     }
 
-    func testLocalMatchChoosesWholeAggregatesDuplicatesAndSkipsWeakEvidence() throws {
+    func testLocalMatchChoosesWholeKeepsOccurrencesAndSkipsWeakEvidence() throws {
         let part = PromptEntry(title: "条目", blocks: [.init(text: "请说明你的判断依据")])
         let whole = PromptEntry(title: "组合", blocks: [.init(source: part.id), .init(text: "逐个向我提问")])
         let weak = PromptEntry(title: "泛句", blocks: [.init(text: "你帮我看一下")])
@@ -69,11 +69,12 @@ final class PromptV2Tests: XCTestCase {
         let sample = "请说明你的判断依据，逐个向我提问"
         let draft = "🌳\(sample)！\(sample)。"
         let hits = index.matches(draft)
-        XCTAssertEqual(hits.map(\.id), [whole.id])
-        let match = try XCTUnwrap(hits.first)
-        XCTAssertFalse(match.partial)
-        XCTAssertEqual(match.ranges.map { (draft as NSString).substring(with: $0) }, [sample, sample])
-        XCTAssertEqual(index.matches("请说明你的判断依据，逐个向他提问").first?.id, part.id)
+        XCTAssertEqual(hits.map(\.source), [whole.id, whole.id])
+        XCTAssertEqual(Set(hits.map(\.id)).count, 2)
+        XCTAssertEqual(hits.map(\.sourceIndex), [0, 0])
+        XCTAssertEqual(hits.map(\.partial), [false, false])
+        XCTAssertEqual(hits.map { (draft as NSString).substring(with: $0.range) }, [sample, sample])
+        XCTAssertEqual(index.matches("请说明你的判断依据，逐个向他提问").first?.source, part.id)
         XCTAssertTrue(index.matches("你帮我看一下 /Users/请说明你的判断依据").isEmpty)
         let long = PromptEntry(title: "局部", blocks: [.init(text: "请说明你的判断依据并且逐个向我提问")])
         XCTAssertEqual(PromptMatcher(.init([long])).matches("请说明你的判断依据并且逐个向他提问").first?.partial, true)
