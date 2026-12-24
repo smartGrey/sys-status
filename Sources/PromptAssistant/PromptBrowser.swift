@@ -138,9 +138,7 @@ final class PromptBrowser: ObservableObject {
                 hide(animated: true)
                 return
             }
-            let library = owner.library
-            let worker = Task.detached(priority: .userInitiated) { PromptPreviewBody(item, library: library) }
-            let body = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            let body = await PromptPreviewBody.load(item, library: owner.library)
             guard !Task.isCancelled, id == previewTarget, !owner.presentingDialog else { return }
             guard let view = self.anchor(id), let window = view.window, let screen = window.screen else {
                 hide(animated: true)
@@ -155,8 +153,7 @@ final class PromptBrowser: ObservableObject {
             let outside = max(left, right) >= 300
             let inside = max(showsRelations ? anchor.minX - area.minX : 0, area.maxX - anchor.maxX) - gap
             let width = min(404, outside ? max(left, right) : max(260, inside))
-            let labels = owner.document.tags.filter { item.tags.contains($0.id) }
-            let card = PromptPreviewCard(title: item.title, content: body, pictures: owner.document.pictures, tags: labels,
+            let card = PromptPreviewCard(item: item, content: body, document: owner.document,
                                          relations: showsRelations ? owner.relations.summary(id) : nil,
                                          width: width, height: area.height * 0.6)
             let panel = panel ?? HoverPanel()
@@ -237,8 +234,7 @@ final class PromptBrowser: ObservableObject {
 
 struct PromptRowAnchor: NSViewRepresentable {
     let id: UUID
-    let browser: PromptBrowser
-    var origin = PromptBrowser.Origin.list
+    let table: NSMapTable<NSUUID, NSView>
     var reveal: Int?
 
     // SwiftUI can also create disposable measurement views during a resize.
@@ -279,7 +275,7 @@ struct PromptRowAnchor: NSViewRepresentable {
     }
     func makeNSView(context: Context) -> Anchor { Anchor() }
     func updateNSView(_ nsView: Anchor, context: Context) {
-        nsView.table = origin == .graph ? browser.graphAnchors : browser.anchors
+        nsView.table = table
         nsView.key = id as NSUUID
         nsView.reveal = reveal
         nsView.register()
@@ -294,9 +290,21 @@ struct PromptPreviewCard: View {
     let relations: String?
     let width: CGFloat
     let height: CGFloat
+
+    init(item: PromptEntry, content: PromptPreviewBody, document: PromptDocument,
+         relations: String? = nil, width: CGFloat, height: CGFloat) {
+        title = item.title
+        self.content = content
+        pictures = document.pictures
+        tags = document.tags.filter { item.tags.contains($0.id) }
+        self.relations = relations
+        self.width = width
+        self.height = height
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
-            Text(title).font(.headline).lineLimit(2)
+            Text(title).font(.headline).lineLimit(height < 170 && !tags.isEmpty ? 1 : 2)
             if let relations { Text(relations).font(.caption).foregroundStyle(.secondary) }
             if !tags.isEmpty {
                 HStack(spacing: 5) {

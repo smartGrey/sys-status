@@ -69,7 +69,8 @@ final class PromptReferenceSearch: Identifiable {
 
 struct PromptReferenceRows: View {
     let search: PromptReferenceSearch
-    var quick = false
+    var quickAnchors: NSMapTable<NSUUID, NSView>?
+    private var quick: Bool { quickAnchors != nil }
     let finish: (UUID) -> Void
 
     var body: some View {
@@ -97,6 +98,9 @@ struct PromptReferenceRows: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(ReferenceRowStyle(selected: row.id == search.current))
+                                .background {
+                                    if let quickAnchors { PromptRowAnchor(id: row.id, table: quickAnchors) }
+                                }
                                 .focusable(!quick)
                                 .accessibilityAddTraits(row.id == search.current ? .isSelected : [])
                                 .id(row.id)

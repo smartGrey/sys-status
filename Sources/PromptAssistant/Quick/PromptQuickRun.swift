@@ -35,7 +35,7 @@ final class PromptQuickRun {
             focus?.observe()
         }
         if access == .ready, focus == nil { status = .noField }
-        let panel = PromptQuickPanel(search: PromptReferenceSearch(owner: owner))
+        let panel = PromptQuickPanel(owner: owner)
         self.panel = panel
         panel.finish = { [weak self] id, copyOnly in self?.choose(id, copyOnly: copyOnly) }
         panel.updateStatus(status)

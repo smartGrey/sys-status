@@ -5,6 +5,11 @@ struct PromptPreviewBody: Sendable {
     let syntax: PromptMarkdown
     let truncated: Bool
 
+    static func load(_ item: PromptEntry, library: PromptLibrary) async -> PromptPreviewBody {
+        let worker = Task.detached(priority: .userInitiated) { PromptPreviewBody(item, library: library) }
+        return await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+    }
+
     init(_ item: PromptEntry, library: PromptLibrary) {
         let raw = library.bodies[item.id] ?? ""
         let limit = 4096

@@ -45,6 +45,7 @@ private final class QuickSurface: NSView {
 
 private final class Query: NSTextView {
     weak var owner: PromptQuickPanel?
+    private var composing = false
     override var needsPanelToBecomeKey: Bool { true }
     override func keyDown(with event: NSEvent) {
         guard !hasMarkedText() else { super.keyDown(with: event); return }
@@ -55,11 +56,8 @@ private final class Query: NSTextView {
         }
         if flags.isEmpty {
             switch event.keyCode {
-            case 125:
-                owner?.search.move(1)
-                return
-            case 126:
-                owner?.search.move(-1)
+            case 125, 126:
+                owner?.moveSelection(event.keyCode == 125 ? 1 : -1)
                 return
             case 36, 48, 76:
                 if !event.isARepeat { owner?.choose() }
@@ -72,13 +70,19 @@ private final class Query: NSTextView {
         }
         super.keyDown(with: event)
     }
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        composing = true
+        owner?.beginComposition()
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        composing = false
+    }
     override func didChangeText() {
         super.didChangeText()
-        if !hasMarkedText() { owner?.search.search(string) }
+        if !composing && !hasMarkedText() { owner?.queryChanged() }
     }
     override func unmarkText() {
         super.unmarkText()
-        owner?.search.search(string)
+        if !composing { owner?.queryChanged() }
     }
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
@@ -111,7 +115,13 @@ final class PromptQuickPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     let search: PromptReferenceSearch
+    let preview: PromptQuickPreview
     var finish: ((UUID?, Bool) -> Void)?
+    private let anchors = NSMapTable<NSUUID, NSView>.strongToWeakObjects()
+    private let resultsFrame = NSRect(x: 9, y: 43, width: 452, height: 215)
+    private var lastPointer: CGPoint?
+    private var hovered: UUID?
+    private var dwell: Task<Void, Never>?
     private let query = Query()
     private let hint = NSTextField(labelWithString: "")
     private let info = NSImageView(frame: NSRect(x: 20, y: 12, width: 14, height: 14))
@@ -120,13 +130,15 @@ final class PromptQuickPanel: NSPanel {
     private var localClicks: Any?
     private var showing = false
 
-    init(search: PromptReferenceSearch) {
-        self.search = search
+    init(owner: PromptController) {
+        search = PromptReferenceSearch(owner: owner)
+        preview = PromptQuickPreview(owner: owner)
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: 470, height: 322),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         isFloatingPanel = true
+        acceptsMouseMovedEvents = true
         allowsToolTipsWhenApplicationIsInactive = true
         title = "快速取用提示词"
         QuickSurface.configure(self)
@@ -161,13 +173,15 @@ final class PromptQuickPanel: NSPanel {
             surface.addSubview(line)
         }
         let results = NSHostingView(
-            rootView: PromptReferenceRows(search: search, quick: true) { [weak self] id in
+            rootView: PromptReferenceRows(search: search, quickAnchors: anchors) { [weak self] id in
                 guard let self, !self.query.hasMarkedText() else { return }
                 self.search.select(id)
                 self.choose()
             })
         results.sizingOptions = []
-        results.frame = NSRect(x: 9, y: 43, width: 452, height: 215)
+        results.frame = resultsFrame
+        results.addTrackingArea(NSTrackingArea(rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
         surface.addSubview(results)
         info.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
         info.contentTintColor = .secondaryLabelColor
@@ -182,6 +196,72 @@ final class PromptQuickPanel: NSPanel {
             label.textColor = .secondaryLabelColor
             surface.addSubview(label)
         }
+    }
+
+    fileprivate func beginComposition() {
+        cancelHover()
+        if preview.shown == search.current { preview.cancelPending() }
+        else { preview.dismiss() }
+    }
+
+    fileprivate func queryChanged() {
+        guard showing else { return }
+        cancelHover()
+        search.search(query.string)
+        if query.string.promptTrimmed.isEmpty { preview.dismiss() }
+        else { preview.update(in: self, afterSearch: true) }
+    }
+
+    fileprivate func moveSelection(_ delta: Int) {
+        cancelHover()
+        search.move(delta)
+        preview.update(in: self)
+    }
+
+    private func row(at point: CGPoint) -> UUID? {
+        guard resultsFrame.contains(point), let views = anchors.objectEnumerator() else { return nil }
+        for case let view as PromptRowAnchor.Anchor in views where view.window === self {
+            let local = view.convert(point, from: nil)
+            if view.bounds.contains(local), view.visibleRect.contains(local) { return view.key as UUID? }
+        }
+        return nil
+    }
+
+    private func hover(at point: CGPoint) {
+        guard point != lastPointer else { return }
+        lastPointer = point
+        guard showing, !query.hasMarkedText() else { return }
+        let target = row(at: point)
+        guard hovered != target else { return }
+        cancelHover()
+        guard let id = target, preview.shown != id || search.current != id else { return }
+        hovered = id
+        let delay = DesktopHoverSettings().milliseconds(continuing: preview.shown != nil)
+        dwell = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(delay))
+            guard !Task.isCancelled, let self, showing, !query.hasMarkedText(), row(at: point) == id else { return }
+            search.select(id)
+            if search.current == id { preview.update(in: self) }
+        }
+    }
+
+    private func cancelHover() {
+        dwell?.cancel()
+        dwell = nil
+        hovered = nil
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        lastPointer = nil
+        cancelHover()
+    }
+
+    // Only a real move can start a dwell. Opening the window, ranking results
+    // and scrolling with the keyboard can all move a new row under a still cursor.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .mouseMoved { hover(at: event.locationInWindow) }
+        if event.type == .scrollWheel { cancelHover() }
+        super.sendEvent(event)
     }
 
     func updateStatus(_ status: PromptPasteStatus) {
@@ -206,6 +286,7 @@ final class PromptQuickPanel: NSPanel {
             .init(x: (area.midX - frame.width / 2).rounded(), y: (area.midY - frame.height / 2).rounded())
         )
         showing = true
+        lastPointer = mouseLocationOutsideOfEventStream
         makeFirstResponder(query)
         makeKeyAndOrderFront(nil)
         orderFrontRegardless()
@@ -238,6 +319,8 @@ final class PromptQuickPanel: NSPanel {
 
     func dismiss() {
         showing = false
+        cancelHover()
+        preview.dismiss()
         if let clicks {
             NSEvent.removeMonitor(clicks)
             self.clicks = nil

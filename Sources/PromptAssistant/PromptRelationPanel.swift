@@ -258,7 +258,7 @@ struct PromptRelationPanel: View {
         .background(fill, in: shape)
         .overlay(shape.strokeBorder(border, lineWidth: current ? 1.6 : 0.8))
         .opacity(muted ? 0.52 : 1)
-        .background(PromptRowAnchor(id: item.id, browser: browser, origin: .graph,
+        .background(PromptRowAnchor(id: item.id, table: browser.graphAnchors,
                                     reveal: browser.active == item.id ? browser.reveal : nil))
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { owner.present(.editor(item)) }

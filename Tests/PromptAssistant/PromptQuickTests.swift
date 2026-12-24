@@ -234,7 +234,7 @@ final class PromptQuickTests: XCTestCase {
     func testShiftReturnCopiesOnlyAndReturnTabAndClickUseTheDefaultAction() throws {
         let owner = PromptController(url: AppDataFile.prompts.url(in: try temporaryDirectory()))
         owner.document.entries = [PromptEntry(title: "常用语", blocks: [.init(text: "收到，谢谢")])]
-        let panel = PromptQuickPanel(search: PromptReferenceSearch(owner: owner))
+        let panel = PromptQuickPanel(owner: owner)
         let query = try XCTUnwrap(panel.contentView?.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTextView }.first)
         var actions: [Bool] = []
         panel.finish = { id, copyOnly in if id != nil { actions.append(copyOnly) } }
@@ -314,6 +314,11 @@ final class PromptQuickTests: XCTestCase {
         query.selectAll(nil)
         query.insertText("周报", replacementRange: query.selectedRange())
         XCTAssertEqual(panel.search.current, parent.id)
+        let beforePreview = board.changeCount
+        try await waitUntil { panel.preview.shown == parent.id }
+        XCTAssertEqual(board.changeCount, beforePreview)
+        XCTAssertNil(owner.frequency.scores()[parent.id])
+        XCTAssertTrue(panel.firstResponder === query)
         board.clearContents()
         board.setString("保留", forType: .string)
         let previous = OperationFeedback.deliver
@@ -325,6 +330,8 @@ final class PromptQuickTests: XCTestCase {
         XCTAssertEqual(messages, ["已复制，按 ⌘V 粘贴"])
         XCTAssertEqual(board.string(forType: .string), "# 总结\n\n方案🙂")
         XCTAssertFalse(panel.isVisible)
+        XCTAssertNil(panel.preview.shown)
+        XCTAssertTrue(panel.childWindows?.isEmpty ?? true)
         XCTAssertNotNil(owner.frequency.scores()[parent.id])
         let copyOnly = PromptQuickRun(owner: owner, screen: screen, board: board)
         copyOnly.show(access: .unauthorized)

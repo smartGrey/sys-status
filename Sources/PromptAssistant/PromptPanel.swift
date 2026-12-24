@@ -202,7 +202,7 @@ struct PromptPanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 9).padding(.vertical, 6)
         .background(selected ? Color.accentColor.opacity(0.16) : hovering ? Color.secondary.opacity(0.10) : .clear)
-        .background(PromptRowAnchor(id: item.id, browser: browser))
+        .background(PromptRowAnchor(id: item.id, table: browser.anchors))
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { owner.present(.editor(item)) }
         .simultaneousGesture(TapGesture().onEnded {
