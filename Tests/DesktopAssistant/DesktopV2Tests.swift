@@ -49,7 +49,8 @@ final class DesktopV2Tests: XCTestCase {
         for width: CGFloat in [1654, 1920, 1280] {
             for zoom: CGFloat in [0.8, 1.0, 1.3, 1.8] {
                 let box = CGRect(x: 22, y: 22, width: width / zoom - 44, height: 850)
-                let cols = DesktopLayout.columns(state, heights: heights, box: box, gap: 16, horizontal: 0)
+                let (cols, contentWidth) = DesktopLayout.arrange(state, heights: heights, box: box, gap: 16)
+                XCTAssertEqual(contentWidth, box.width)
                 XCTAssertTrue(cols.allSatisfy { $0.frame.width >= 228 && $0.frame.maxX <= box.maxX + 0.01 })
                 XCTAssertEqual(cols.first?.top, box.maxY - 260)
                 XCTAssertEqual(Set(cols.flatMap(\.ids)), Set(heights.keys))

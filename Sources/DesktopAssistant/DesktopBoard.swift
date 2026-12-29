@@ -378,10 +378,8 @@ final class DesktopBoard: NSView, NSSearchFieldDelegate, NSDraggingSource, NSVie
                     heights: ids.compactMap { heights[$0] }, top: box.minY - panelOffset)
             ]
         } else {
-            let cols = DesktopLayout.columns(state, heights: heights, box: box, gap: gap, horizontal: 0)
-            width = max(0, (cols.last?.frame.maxX ?? box.minX) - box.minX)
+            (columns, width) = DesktopLayout.arrange(state, heights: heights, box: box, gap: gap)
             horizontal = min(max(0, horizontal), max(0, width - box.width))
-            columns = cols
         }
         for col in columns {
             var y = col.top

@@ -22,11 +22,10 @@ enum DesktopLayout {
         return result
     }
 
-    static func columns(
-        _ state: DesktopOrganization, heights: [String: CGFloat], box: CGRect,
-        gap: CGFloat, horizontal: CGFloat
-    ) -> [DesktopColumn] {
-        guard box.width > 0, box.height > 0 else { return [] }
+    static func arrange(
+        _ state: DesktopOrganization, heights: [String: CGFloat], box: CGRect, gap: CGFloat
+    ) -> (columns: [DesktopColumn], width: CGFloat) {
+        guard box.width > 0, box.height > 0 else { return ([], 0) }
         let capacity = max(1, Int((box.width + gap) / (minimum + gap)))
         var slots = state.columns.enumerated().map {
             (key: $0.offset, ids: $0.element.filter { heights[$0] != nil }, weight: state.weights[$0.offset])
@@ -50,7 +49,9 @@ enum DesktopLayout {
             sum -= slots[i].weight
         }
         var result: [DesktopColumn] = []
-        var x = box.minX - horizontal
+        var x = box.minX
+        // The original slots fit exactly. Only extra stacks extend the scrollable width.
+        var contentWidth = box.width
         for (index, slot) in slots.enumerated() {
             var stacks: [[String]] = [[]]
             var minimumHeight: CGFloat = 0
@@ -63,6 +64,7 @@ enum DesktopLayout {
                 stacks[stacks.count - 1].append(id)
                 minimumHeight += h + gap
             }
+            contentWidth += CGFloat(stacks.count - 1) * (widths[index] + gap)
             for ids in stacks {
                 let spacing = CGFloat(max(0, ids.count - 1)) * gap
                 let sizes = fit(ids.compactMap { heights[$0] }, available: box.height - spacing)
@@ -77,7 +79,7 @@ enum DesktopLayout {
                 x += widths[index] + gap
             }
         }
-        return result
+        return (result, contentWidth)
     }
 }
 

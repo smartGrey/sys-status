@@ -55,7 +55,7 @@ final class DesktopV3Tests: XCTestCase {
         state.place(DesktopGroup.disks, in: 0, before: nil, atBottom: true)
         let heights = [DesktopGroup.inbox: CGFloat(240), DesktopGroup.disks: 107]
         let box = CGRect(x: 0, y: 0, width: 1260, height: 700)
-        let col = try XCTUnwrap(DesktopLayout.columns(state, heights: heights, box: box, gap: 0, horizontal: 0).first)
+        let col = try XCTUnwrap(DesktopLayout.arrange(state, heights: heights, box: box, gap: 0).columns.first)
         XCTAssertEqual(col.bottomStart, 1)
         XCTAssertEqual(col.extraGap, 353)
         XCTAssertEqual(col.top + col.heights.reduce(0, +) + col.extraGap, box.maxY)

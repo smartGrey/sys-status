@@ -55,6 +55,30 @@ final class DesktopInteractionTests: XCTestCase {
         try XCTUnwrap(board.sections.first { $0.group.id == id })
     }
 
+    func testHorizontalScrollingOnlyForOverflowColumns() throws {
+        let owner = try fixture()
+        let board = try XCTUnwrap(owner.surface?.board)
+        owner.changeStyle { $0.margin = 12; $0.gap = 10 }
+        board.area = CGRect(x: 0, y: 34, width: 1663, height: 1083)
+        board.reload()
+        XCTAssertEqual(board.columns.count, 5)
+        XCTAssertEqual(board.width, board.boardBounds.width)
+
+        // A short viewport forces the search and recent groups into separate columns.
+        board.area.size.height = 110
+        board.horizontal = 10_000
+        board.reload()
+        XCTAssertEqual(board.columns.count, 6)
+        XCTAssertGreaterThan(board.horizontal, 0)
+        let last = try XCTUnwrap(board.columns.last)
+        XCTAssertEqual(last.frame.maxX - board.horizontal, board.boardBounds.maxX, accuracy: 0.001)
+
+        board.area.size.height = 1083
+        board.reload()
+        XCTAssertEqual(board.horizontal, 0)
+        XCTAssertEqual(board.width, board.boardBounds.width)
+    }
+
     func testScrollThumbStaysBetweenRowsAndRoundedCardEdge() throws {
         let owner = try fixture(60)
         let board = try XCTUnwrap(owner.surface?.board)

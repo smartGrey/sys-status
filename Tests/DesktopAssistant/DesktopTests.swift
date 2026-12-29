@@ -218,7 +218,8 @@ final class DesktopTests: XCTestCase {
         XCTAssertEqual(state.columns[0], [inbox,disk])
         XCTAssertTrue(state.columns[1].isEmpty)
         let heights: [String: CGFloat] = [inbox:600,disk:260]
-        let cols = DesktopLayout.columns(state, heights:heights,box:CGRect(x:0,y:0,width:1610,height:675),gap:16,horizontal:0)
+        let box = CGRect(x: 0, y: 0, width: 1610, height: 675)
+        let cols = DesktopLayout.arrange(state, heights: heights, box: box, gap: 16).columns
         XCTAssertEqual(cols[0].heights,[399,260])
         state.place(disk,in:2,before:nil)
         XCTAssertEqual(state.columns[2],[disk])
